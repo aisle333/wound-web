@@ -60,7 +60,7 @@ def load_cfg():
         "distance_mm": cap.get("distance_mm", [300, 500]),
         "vertical_ok_deg": cap.get("vertical_ok_deg", 3.0),
         "tilt_max_deg": cap.get("tilt_max_deg", 15.0),
-        "ring": cap.get("ring", [0.20, 0.45]),
+        "ring": cap.get("ring", [0.18, 0.32]),
         "arrow_flip_x": cap.get("arrow_flip_x", False),
         "arrow_flip_y": cap.get("arrow_flip_y", False),
         "preview_fps": cap.get("preview_fps", 12),
@@ -86,6 +86,8 @@ STEP = 4                                                   # 상처 감지용 �
 GV, GU = np.mgrid[0:H:STEP, 0:W:STEP]
 K3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
 K5 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+NEAR_M = 0.025          # 기준 피부 = 카메라에서 가장 가까운 면 (그보다 2.5 cm 넘게 먼 책상·바닥은 기준에서 뺌)
+MAX_WOUND_MM = 30.0     # 피부면보다 3 cm 넘게 깊은 곳은 상처가 아니라 배경(책상 등)으로 본다
 
 # 실시간 표시가 프레임마다 흔들리지 않게 최근 값을 모아서 쓴다 (상태는 초당 5번 계산)
 HIST = {"frames": deque(maxlen=10),    # 깊이 영상 최근 10장 (1초) → 칸마다 평균
@@ -111,7 +113,8 @@ def wound_status(depth_m, K, n, c, rms_m):
             d = np.nanmedian(np.stack(HIST["d"]), axis=0)
     d = np.nan_to_num(d, nan=0.0)
     thr = max(1.0, 3.0 * rms_m * 1000.0)
-    m = (d > thr).astype(np.uint8)
+    rr = np.hypot(GU + STEP / 2 - W / 2, GV + STEP / 2 - H / 2)
+    m = ((d > thr) & (d < MAX_WOUND_MM) & (rr <= CFG["ring"][1] * H)).astype(np.uint8)   # 파란 원 안, 배경 제외
     m = cv2.morphologyEx(cv2.morphologyEx(m, cv2.MORPH_OPEN, K3), cv2.MORPH_CLOSE, K5)
     nlab, lab, stats, cent = cv2.connectedComponentsWithStats(m)
     gh, gw = m.shape
@@ -174,7 +177,7 @@ def plane_status(depth_m, K):
         return {"found": False}
     u, v, z = RING_U[ok], RING_V[ok], z[ok]
     pts = np.c_[(u - ppx) / fx * z, (v - ppy) / fy * z, z]
-    r = fit_plane(pts)
+    r = fit_plane(pts, near=NEAR_M)                    # 가장 가까운 면 = 피부 (책상·바닥은 뺌)
     if r is None:
         return {"found": False}
     n, c, inlier, rms = r

@@ -9,8 +9,8 @@
   "target_mm": 400,
   "vertical_ok_deg": 3.0,
   "ring": [
-    0.2,
-    0.45
+    0.18,
+    0.32
   ],
   "arrow_flip_x": false,
   "arrow_flip_y": false,
