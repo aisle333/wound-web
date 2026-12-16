@@ -28,6 +28,8 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+import warnings
+from collections import deque
 from datetime import datetime
 from urllib.parse import urlparse
 
@@ -85,6 +87,12 @@ GV, GU = np.mgrid[0:H:STEP, 0:W:STEP]
 K3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
 K5 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
 
+# 실시간 표시가 프레임마다 흔들리지 않게 최근 값을 모아서 쓴다 (상태는 초당 5번 계산)
+HIST = {"d": deque(maxlen=4),          # 깊이 격자 최근 4장 (약 0.8초) → 칸마다 중앙값으로 잡음 줄이기
+        "depth": deque(maxlen=10),     # 파인 깊이 최근 10번 (약 2초) → 중앙값으로 표시
+        "dist": deque(maxlen=5), "tilt": deque(maxlen=5),
+        "pos_ok": False}
+
 
 def wound_status(depth_m, K, n, c, rms_m):
     """피부면보다 파인 곳을 실시간으로 찾아 화면 안 위치를 판단한다 (깊이 기반).
@@ -93,7 +101,13 @@ def wound_status(depth_m, K, n, c, rms_m):
     z = depth_m[GV, GU].astype(np.float64)
     valid = (z > 0.05) & (z < 2.0)
     P = np.dstack([(GU - ppx) / fx * z, (GV - ppy) / fy * z, z])
-    d = np.where(valid, -((P - c) @ n) * 1000.0, 0.0)         # 피부면에서 안쪽 깊이 [mm]
+    d = np.where(valid, -((P - c) @ n) * 1000.0, np.nan)      # 피부면에서 안쪽 깊이 [mm]
+    HIST["d"].append(d)
+    if len(HIST["d"]) >= 2:                                    # 최근 몇 장의 칸별 중앙값 (튀는 잡음 제거)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)       # 모든 장이 비어 있는 칸 경고 무시
+            d = np.nanmedian(np.stack(HIST["d"]), axis=0)
+    d = np.nan_to_num(d, nan=0.0)
     thr = max(1.0, 3.0 * rms_m * 1000.0)
     m = (d > thr).astype(np.uint8)
     m = cv2.morphologyEx(cv2.morphologyEx(m, cv2.MORPH_OPEN, K3), cv2.MORPH_CLOSE, K5)
@@ -101,17 +115,20 @@ def wound_status(depth_m, K, n, c, rms_m):
     gh, gw = m.shape
     cx0, cy0 = gw / 2, gh / 2
     if nlab <= 1:
+        HIST["pos_ok"] = False
         return {"wound_found": False, "position_ok": False, "wound_msg": "상처(파인 곳)를 찾지 못했어요. 상처가 화면에 보이게 해 주세요."}
     best = max(range(1, nlab), key=lambda i: stats[i, cv2.CC_STAT_AREA] / (1 + np.hypot(*(cent[i] - (cx0, cy0))) / gw * 4))
     if stats[best, cv2.CC_STAT_AREA] < 15:                     # 15칸 = 약 240 픽셀보다 작으면 잡음으로 봄
+        HIST["pos_ok"] = False
         return {"wound_found": False, "position_ok": False, "wound_msg": "상처(파인 곳)를 찾지 못했어요. 상처가 화면에 보이게 해 주세요."}
     one = (lab == best)
     x, y, w, h = stats[best, :4]
     edge = x <= 0 or y <= 0 or x + w >= gw or y + h >= gh
     yy, xx = np.nonzero(one)
     r_in = CFG["ring"][0] * H / STEP
-    far = float(np.max(np.hypot(xx + 0.5 - cx0, yy + 0.5 - cy0)))
-    in_circle = far <= r_in
+    far = float(np.percentile(np.hypot(xx + 0.5 - cx0, yy + 0.5 - cy0), 98))   # 가장자리 잡음 몇 칸은 무시
+    in_circle = far <= r_in * (1.1 if HIST["pos_ok"] else 1.0)                 # 한 번 OK 면 경계에서 깜빡이지 않게 여유
+    HIST["pos_ok"] = bool(in_circle and not edge)
     dx, dy = (cent[best][0] - cx0) * STEP, (cent[best][1] - cy0) * STEP   # 화면 가운데에서 상처 중심까지 [픽셀]
     cnts, _ = cv2.findContours(one.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cnt = max(cnts, key=cv2.contourArea)
@@ -129,7 +146,12 @@ def wound_status(depth_m, K, n, c, rms_m):
         msg = "상처가 안쪽 원보다 커요. 카메라를 조금 멀리 해 주세요."
     return {"wound_found": True, "position_ok": bool(in_circle and not edge), "wound_msg": msg,
             "wound_contour": contour, "wound_offset_px": [round(float(dx), 1), round(float(dy), 1)],
-            "wound_depth_mm": round(float(np.percentile(d[one], 95)), 1)}
+            "wound_depth_mm": wound_depth(float(np.percentile(d[one], 95)))}
+
+
+def wound_depth(v):
+    HIST["depth"].append(v)
+    return round(float(np.median(HIST["depth"])), 1)
 
 
 def plane_status(depth_m, K):
@@ -146,8 +168,10 @@ def plane_status(depth_m, K):
         return {"found": False}
     n, c, inlier, rms = r
     lo, hi = CFG["distance_mm"]
-    dist = float(c[2] * 1000)
-    tilt = float(np.degrees(np.arccos(min(abs(n[2]), 1.0))))
+    HIST["dist"].append(float(c[2] * 1000))
+    dist = float(np.median(HIST["dist"]))
+    HIST["tilt"].append(float(np.degrees(np.arccos(min(abs(n[2]), 1.0)))))
+    tilt = float(np.median(HIST["tilt"]))
     # 렌즈가 보는 방향을 돌려야 할 방향 (영상 기준: x 오른쪽 +, y 아래쪽 +)
     tx = float(np.degrees(np.arctan2(-n[0], -n[2]))) * (-1 if CFG["arrow_flip_x"] else 1)
     ty = float(np.degrees(np.arctan2(-n[1], -n[2]))) * (-1 if CFG["arrow_flip_y"] else 1)
@@ -244,9 +268,11 @@ class Camera:
         t0 = time.time()
         while True:
             t = time.time() - t0
-            ax, ay = np.radians(16 * np.sin(t / 4)), np.radians(6 * np.sin(t / 6 + 1))   # 기울기 최대 약 17도
-            D = 0.40 + 0.12 * np.sin(t / 9)                     # 28~52 cm (기준 밖도 지나감)
-            wx = 0.07 * np.sin(t / 5)                            # 상처가 좌우로 천천히 움직임 (원 밖, 화면 밖도 지나감)
+            # 대부분 기준 안에 머물고, 20초마다 몇 초씩 기준 밖으로 나갔다 온다 (체크가 바뀌는지 보려고)
+            out = max(0.0, np.sin(t * 2 * np.pi / 20)) ** 6
+            ax, ay = np.radians(3 * np.sin(t / 7) + 16 * out), np.radians(2 * np.sin(t / 9 + 1))
+            D = 0.40 + 0.02 * np.sin(t / 11)
+            wx = 0.004 * np.sin(t / 8)
             # 평면 z = D + x*tan(ax) + y*tan(ay) 과 광선 교차
             z = D / (1 - rx * np.tan(ax) - ry * np.tan(ay))
             x, y = rx * z, ry * z
