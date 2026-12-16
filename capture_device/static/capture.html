@@ -180,7 +180,7 @@ async function poll() {
       $("tiltNote").textContent = st.vertical_ok ? "수직" : st.tilt_ok ? "" : "기울기 큼";
       setCheck("ckPos", st.position_ok ? "ok" : "no");
       $("pos").textContent = st.position_ok ? "원 안" : st.wound_found ? "조정" : "못 찾음";
-      $("posNote").textContent = st.wound_found ? `파인 깊이 ${nf(st.wound_depth_mm)} mm` : "";
+      $("posNote").textContent = "";
       $("guide").className = "guide " + (st.all_ok ? "ok" : "adj");
       $("guide").textContent = st.all_ok ? "촬영할 수 있어요"
         : !st.distance_ok ? (st.distance_mm < lo ? "카메라를 조금 멀리 해 주세요." : "카메라를 조금 가까이 해 주세요.")
