@@ -60,7 +60,7 @@ def load_cfg():
         "distance_mm": cap.get("distance_mm", [300, 500]),
         "vertical_ok_deg": cap.get("vertical_ok_deg", 3.0),
         "tilt_max_deg": cap.get("tilt_max_deg", 15.0),
-        "ring": cap.get("ring", [0.18, 0.32]),
+        "ring": cap.get("ring", [0.18, 0.26]),
         "arrow_flip_x": cap.get("arrow_flip_x", False),
         "arrow_flip_y": cap.get("arrow_flip_y", False),
         "preview_fps": cap.get("preview_fps", 12),
