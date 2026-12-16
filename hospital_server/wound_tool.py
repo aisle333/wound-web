@@ -44,6 +44,8 @@ from PIL import Image, ImageDraw, ImageFont
 HISTORY_DIR = "history"
 MIN_DISTANCE_MM, MAX_DISTANCE_MM = 300, 500   # 촬영 거리 기준 (REQ-S-03). 원본 값 그대로
 NOISE_MM = 1.0          # 이보다 얕은 깊이는 센서 노이즈로 보고 부피에서 제외
+MAX_WOUND_DEPTH_MM = 40.0   # [웹 연동 수정] 기준면보다 40 mm 넘게 깊은 값은 잡음·배경(책상 등)으로 보고 버린다 (몰드 깊이 4 cm 이하)
+NEAR_SURFACE_M = 0.025      # [웹 연동 수정] 기준면은 카메라에 가장 가까운 면(피부·몰드 윗면)에서 찾는다. 2.5 cm 넘게 먼 책상·바닥은 뺀다
 DEPTH_TOL_MM = 1.0      # 깊이 측정 오차 가정값(mm). 팬텀 실측 후 확정할 것. 이 안의 변화는 "불명확"으로 표시
 RANSAC_THRESH_M = 0.002 # 기준면 inlier 거리 2 mm
 PANEL = 480             # 비교 이미지 한 칸 크기(px)
@@ -270,16 +272,39 @@ def ring_mask(mask):
     return outer & ~inner
 
 
+def fill_holes(a):
+    """[웹 연동 수정] 비어 있는(NaN) 칸을 주변 값의 평균으로 채운다. 가까운 이웃부터 점점 넓게 본다."""
+    out = a.astype(np.float64).copy()
+    ok = np.isfinite(a)
+    x = np.where(ok, a, 0.0).astype(np.float32)
+    w = ok.astype(np.float32)
+    for k in (3, 5, 9, 17, 33, 65):
+        num, den = cv2.blur(x, (k, k)), cv2.blur(w, (k, k))
+        m = ~np.isfinite(out) & (den > 0.05)
+        out[m] = num[m] / den[m]
+        if np.isfinite(out).all():
+            break
+    out[~np.isfinite(out)] = 0.0
+    return out
+
+
 def measure_volume(xyz, mask, noise_mm=NOISE_MM):
     warnings = []
     valid = np.isfinite(xyz[:, :, 2])
     ring = ring_mask(mask) & valid
     if ring.sum() < 200:
         raise RuntimeError("상처 주변 유효 깊이 점이 부족합니다. 거리/각도를 조정해 재촬영하세요.")
-    n, c, rms, inlier_ratio = fit_plane_ransac(xyz[ring])
+    pts = xyz[ring]
+    near = pts[pts[:, 2] <= np.percentile(pts[:, 2], 2) + NEAR_SURFACE_M]   # [웹 연동 수정] 가장 가까운 면만
+    n, c, rms, inlier_ratio = fit_plane_ransac(near if len(near) >= 200 else pts)
 
     # 깊이맵: 기준면에서 카메라 반대 방향(상처 안쪽)으로의 거리 [m]
     dmap = -((xyz - c) @ n)
+    # [웹 연동 수정] 기준면 위로 5 mm 넘게 튀어나오거나 40 mm 넘게 깊은 값은 잡음·배경 → 비어 있는 값으로 보고 아래에서 보간
+    dmap[(dmap * 1000.0 < -5.0) | (dmap * 1000.0 > MAX_WOUND_DEPTH_MM)] = np.nan
+    # [웹 연동 수정] 주변(5x5) 중앙값과 5 mm 넘게 다른 튀는 점도 비어 있는 값으로 (가장자리 잡음)
+    med = cv2.medianBlur(np.nan_to_num(dmap * 1000.0, nan=0.0).astype(np.float32), 5)
+    dmap[np.abs(dmap * 1000.0 - med) > 5.0] = np.nan
 
     # 마스크 안의 구멍(깊이 미수신) 보간
     hole_in = mask & ~np.isfinite(dmap)
@@ -291,7 +316,7 @@ def measure_volume(xyz, mask, noise_mm=NOISE_MM):
         x0, x1 = max(xs.min() - pad, 0), min(xs.max() + pad + 1, mask.shape[1])
         sub = dmap[y0:y1, x0:x1]
         hm = (~np.isfinite(sub)).astype(np.uint8) * 255
-        filled = cv2.inpaint(np.nan_to_num(sub).astype(np.float32), hm, 3, cv2.INPAINT_TELEA)
+        filled = fill_holes(sub)   # [웹 연동 수정] 원래 cv2.inpaint(float) — 실수 입력에서 ±1 m 넘는 엉뚱한 값을 만들어서 교체
         sub2 = np.where(np.isfinite(sub), sub, filled)
         dmap[y0:y1, x0:x1] = sub2
     if filled_ratio > 0.20:
@@ -300,14 +325,16 @@ def measure_volume(xyz, mask, noise_mm=NOISE_MM):
     # 약한 잡음 제거
     d_f = np.nan_to_num(dmap, nan=0.0).astype(np.float32)
     d_f = cv2.medianBlur(d_f, 5)
-    d_mm = d_f * 1000.0
+    d_mm = np.clip(d_f * 1000.0, 0.0, MAX_WOUND_DEPTH_MM)   # [웹 연동 수정] 피부면 위(음수)는 0, 40 mm 초과는 자름
 
     # 픽셀이 기준면에 투영된 면적 [m^2]
     du = np.gradient(xyz, axis=1)
     dv = np.gradient(xyz, axis=0)
     area_px = np.abs((np.cross(du, dv) @ n))
-    mean_area = np.nanmean(area_px[mask])
-    area_px = np.where(np.isfinite(area_px), area_px, mean_area)
+    # [웹 연동 수정] 튀는 깊이 점 주변은 기울기가 비정상으로 커서 면적이 부풀려진다 → 상처 안 중앙값의 3배 넘는 칸은 중앙값으로
+    med_area = np.nanmedian(area_px[mask])
+    area_px = np.where(np.isfinite(area_px) & (area_px <= 3 * med_area), area_px, med_area)
+    mean_area = float(np.mean(area_px[mask]))
 
     depth_eff = np.where(mask & (d_mm > noise_mm), d_mm, 0.0)   # mm
     volume_ml = float(np.sum(depth_eff / 1000.0 * area_px) * 1e6)   # m^3 -> mL(cm^3)

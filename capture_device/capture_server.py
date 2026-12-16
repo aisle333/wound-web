@@ -87,7 +87,7 @@ GV, GU = np.mgrid[0:H:STEP, 0:W:STEP]
 K3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
 K5 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
 NEAR_M = 0.025          # 기준 피부 = 카메라에서 가장 가까운 면 (그보다 2.5 cm 넘게 먼 책상·바닥은 기준에서 뺌)
-MAX_WOUND_MM = 30.0     # 피부면보다 3 cm 넘게 깊은 곳은 상처가 아니라 배경(책상 등)으로 본다
+MAX_WOUND_MM = 40.0     # 피부면보다 4 cm 넘게 깊은 곳은 상처가 아니라 배경(책상 등)으로 본다 (몰드 깊이 4 cm 이하)
 
 # 실시간 표시가 프레임마다 흔들리지 않게 최근 값을 모아서 쓴다 (상태는 초당 5번 계산)
 HIST = {"frames": deque(maxlen=10),    # 깊이 영상 최근 10장 (1초) → 칸마다 평균

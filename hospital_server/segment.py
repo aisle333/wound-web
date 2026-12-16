@@ -78,11 +78,11 @@ def depth_probability(xyz, x0, y0, s, r_in, r_out):
     d[~valid] = np.nan
     inner = valid & (r < r_in)
     noise = max(rms * 1000.0, 0.2)                           # 잡음 [mm], 너무 작게 나오면 0.2 mm 로 막음
-    dd = d[inner & (d < 30.0)]
+    dd = d[inner & (d < 40.0)]
     dmax = float(np.nanpercentile(dd, 99)) if dd.size > 50 else 0.0
     snr = dmax / noise
     pd = 1.0 / (1.0 + np.exp(-(d - D0) / K))
-    pd[(d > 30.0) | (r > r_out)] = 0.0                       # 3 cm 넘게 깊은 곳(책상 등)과 파란 원 밖은 상처 아님
+    pd[(d > 40.0) | (r > r_out)] = 0.0                       # 4 cm 넘게 깊은 곳(책상 등)과 파란 원 밖은 상처 아님
     info = {"depth_max_mm": round(dmax, 2), "plane_rms_mm": round(rms * 1000.0, 3), "snr": round(snr, 2)}
     return _crop(pd.astype(np.float32), x0, y0, s, np.nan), info
 
