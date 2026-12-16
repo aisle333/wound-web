@@ -4,4 +4,4 @@ opencv-python
 pillow
 matplotlib
 cryptography
-# 카메라가 연결된 PC 에서만 필요 (촬영 앱): pip install pyrealsense2
+# D435i camera PC only: pip install pyrealsense2
