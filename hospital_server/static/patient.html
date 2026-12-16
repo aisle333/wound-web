@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>내 상처 기록 - 당뇨발 궤양 추적 관찰</title>
+<link rel="stylesheet" href="/static/css/app.css?v=20261216d">
+<script src="/static/vendor/chart.umd.js"></script>
+<style>main { max-width: 760px; }
+  .noti { position: fixed; top: 52px; right: 12px; width: min(360px, calc(100vw - 24px)); max-height: 70vh; overflow-y: auto; z-index: 50;
+          background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.12); }
+  .noti .nh { font-weight: 700; padding: 12px 14px 8px; }
+  .noti .ni { display: block; padding: 10px 14px; border-top: 1px solid var(--line); color: var(--text); text-decoration: none; }
+  .noti .ni.new { background: var(--accent-bg); }
+  .noti .ni .t { display: block; font-size: 13.5px; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .noti .ni .s { display: block; font-size: 12px; color: var(--sub); margin-top: 3px; }
+  .noti .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #e5484d; vertical-align: middle; } #pick { width: 100%; height: 44px; font-size: 16px; font-weight: 700; padding: 0 10px; } .cmp td { padding: 6px 8px 6px 0; border: 0; white-space: nowrap; font-size: 15px; } .cmp tr.h td { font-size: 12.5px; color: var(--sub); padding-bottom: 0; } .cmp td.d { color: var(--sub); } #rows td { white-space: nowrap; } #rows td:last-child { white-space: normal; } @media (max-width: 560px) { th, td { padding: 8px 5px; font-size: 13px; } }</style>
+</head>
+<body>
+<header class="top">
+  <span class="brand">내 상처 기록</span>
+  <span class="sub" id="who"></span>
+  <span class="who"><a href="/home">홈</a> <a class="bell" id="bell" href="#" title="알림">🔔<span class="n" id="bellN" hidden></span></a> <a href="/logout">로그아웃</a></span>
+</header>
+<div class="noti" id="noti" hidden><div class="nh">알림</div><div id="notiList"></div></div>
+<main>
+  <div class="due" id="due" hidden></div>
+  <div class="space" id="dueSp" hidden></div>
+  <a class="alert" id="alert" href="#" hidden></a>
+  <div class="space" id="alertSp" hidden></div>
+
+  <div class="card">
+    <select id="pick"></select>
+    <table class="cmp" id="nums" style="margin-top:6px"></table>
+  </div>
+  <div class="space"></div>
+
+  <div class="card opinion" id="op" hidden>
+    <h2>의료진 소견</h2>
+    <div class="text" id="opText"></div>
+    <div class="meta" id="opMeta"></div>
+    <button class="primary" id="opRead" style="margin-top:10px">확인했어요</button>
+  </div>
+  <div class="space" id="opSp" hidden></div>
+
+  <div class="card">
+    <h2>사진</h2>
+    <div class="pair" id="pair">
+      <div id="pPrev"><div class="imgbox sq"><canvas id="cvPrev"></canvas></div><div class="cap" id="capPrev"></div></div>
+      <div><div class="imgbox sq"><canvas id="cvCur"></canvas></div><div class="cap" id="capCur"></div></div>
+    </div>
+  </div>
+  <div class="space"></div>
+
+  <div class="grid g2">
+    <div class="card"><h2>가로 단면</h2><div class="chart-box"><canvas id="secH"></canvas></div></div>
+    <div class="card"><h2>세로 단면</h2><div class="chart-box"><canvas id="secV"></canvas></div></div>
+  </div>
+  <div class="space"></div>
+
+  <div class="grid g2">
+    <div class="card"><h2>가장 깊은 곳 (mm)</h2><div class="chart-box"><canvas id="cDepth"></canvas></div></div>
+    <div class="card"><h2>넓이 (cm²)</h2><div class="chart-box"><canvas id="cArea"></canvas></div></div>
+  </div>
+  <div class="space"></div>
+
+  <div class="card">
+    <h2>측정 기록</h2>
+    <div style="overflow-x:auto">
+      <table><thead><tr><th>날짜</th><th>넓이</th><th>깊은 곳</th><th>지난번과 차이</th></tr></thead><tbody id="rows"></tbody></table>
+    </div>
+  </div>
+  <p class="notice" id="notice"></p>
+</main>
+<script type="module">
+import { getJSON, fmtDate, shortDate, nf, esc, lineChart, sectionChart } from "/static/js/common.js";
+import { drawDepth, loadMeta, autoVmax } from "/static/js/depthview.js";
+const $ = (id) => document.getElementById(id);
+const [cfg, d] = await Promise.all([getJSON("/api/config"), getJSON("/api/my-records")]);
+const P = d.patient, M = d.measurements, TOL = cfg.depth_tol_mm ?? 1.0;
+$("notice").textContent = cfg.notice_final;
+$("who").textContent = P.id;
+const val = (m, k) => m?.metrics?.[k];
+let cur = -1, secCharts = [];
+const diff = (a, b) => { const d = Math.round((a - b) * 100) / 100; return (d > 0 ? "+" : d < 0 ? "−" : "") + nf(Math.abs(d)); };
+
+// ---------- 알림 (안 읽은 의료진 소견) ----------
+function unread() { return M.map((m, i) => [m, i]).filter(([m]) => m.opinion && !m.opinion.read); }
+function bell() {
+  const u = unread();
+  $("bellN").hidden = !u.length; $("bellN").textContent = u.length;
+  $("alert").hidden = $("alertSp").hidden = !u.length;
+  if (u.length) $("alert").textContent = `새 의료진 소견이 왔어요 · ${shortDate(u[u.length - 1][0].opinion.at)}`;
+}
+// 🔔 → 알림 목록 (소견이 온 측정들). 하나를 눌러야 그 날짜로 이동
+function notiList() {
+  const ops = M.map((m, i) => [m, i]).filter(([m]) => m.opinion).sort((a, b) => b[0].opinion.at.localeCompare(a[0].opinion.at));
+  $("notiList").innerHTML = ops.length ? ops.map(([m, i]) =>
+    `<a href="#" class="ni${m.opinion.read ? "" : " new"}" data-i="${i}">
+       <b>${shortDate(m.time)} 측정 소견</b>${m.opinion.read ? "" : ' <span class="dot"></span>'}
+       <span class="t">${esc(m.opinion.text)}</span>
+       <span class="s">${fmtDate(m.opinion.at, true)} 도착</span></a>`).join("")
+    : '<div class="ni"><span class="s">알림이 없어요</span></div>';
+  $("notiList").querySelectorAll("a.ni").forEach((a) => a.onclick = (e) => {
+    e.preventDefault(); $("noti").hidden = true;
+    select(+a.dataset.i).then(() => $("op").scrollIntoView({ behavior: "smooth", block: "start" }));
+  });
+}
+const openNoti = (e) => { e.preventDefault(); e.stopPropagation(); notiList(); $("noti").hidden = !$("noti").hidden; };
+$("alert").onclick = openNoti; $("bell").onclick = openNoti;
+document.addEventListener("click", (e) => { if (!$("noti").contains(e.target)) $("noti").hidden = true; });
+$("pick").onchange = () => select(+$("pick").value);
+function fillPick() {
+  $("pick").innerHTML = M.map((m, i) => `<option value="${i}">${fmtDate(m.time, true)}${i === M.length - 1 ? " (최근)" : ""}${m.opinion ? " 💬" : ""}</option>`).reverse().join("");
+}
+
+async function markRead(m) {
+  const r = await fetch(`/api/my-records/${encodeURIComponent(m.id)}/read`, { method: "POST" });
+  if (r.ok) { m.opinion.read = (await r.json()).read; bell(); }
+}
+
+// ---------- 같은 실제 크기 사진 ----------
+async function sameScale(m, side) {
+  const r = await fetch(`/api/patients/${encodeURIComponent(P.id)}/measurements/${m.id}/view?side=${side.toFixed(3)}`);
+  return r.ok ? r.json() : null;
+}
+
+async function select(i) {
+  cur = i;
+  const m = M[i], prev = M[i - 1];
+  const dm = val(m, "max_depth_mm"), am = val(m, "area_cm2");
+  $("pick").value = String(i);
+  const row = (name, k, unit) => {
+    const v = val(m, k), p = val(prev, k);
+    return `<tr><td>${name}</td>` + (prev ? `<td>${nf(p)}</td><td>→</td>` : "") +
+      `<td><b>${nf(v)}</b> ${unit}</td>` + (prev ? `<td class="d">${diff(v, p)} ${unit}</td>` : "") + "</tr>";
+  };
+  $("nums").innerHTML = (prev ? `<tr class="h"><td></td><td>${shortDate(prev.time)}</td><td></td><td>${shortDate(m.time)}</td><td>차이</td></tr>` : "") +
+    row("가장 깊은 곳", "max_depth_mm", "mm") + row("넓이", "area_cm2", "cm²");
+
+  // 의료진 소견
+  const op = m.opinion;
+  $("op").hidden = $("opSp").hidden = !op;
+  if (op) {
+    $("op").classList.toggle("new", !op.read);
+    $("opText").textContent = op.text;
+    $("opMeta").textContent = `${fmtDate(op.at, true)}` + (op.next_date ? ` · 다음 촬영 ${op.next_date}` : "") + (op.read ? " · 확인함" : "");
+    $("opRead").hidden = !!op.read;
+    $("opRead").onclick = async () => { await markRead(m); select(cur); };
+  }
+
+  // 사진: 지난번 / 이번 (같은 실제 크기, 같은 깊이 색)
+  $("pPrev").hidden = !prev;
+  $("pair").style.gridTemplateColumns = prev ? "1fr 1fr" : "1fr";
+  $("capCur").innerHTML = `<b>이번</b> ${shortDate(m.time)} · ${nf(dm, 1)} mm`;
+  const recs = prev ? [prev, m] : [m];
+  const metas = await Promise.all(recs.map((r) => r.files.meta ? loadMeta(r.files.meta) : null));
+  const side = Math.max(...metas.filter(Boolean).map((x) => x.side_mm), 1);
+  const views = await Promise.all(recs.map((r, k) => metas[k] && metas[k].side_mm < side - 0.01 ? sameScale(r, side) : null));
+  const vmax = autoVmax(...recs.map((r) => val(r, "max_depth_mm")));
+  if (prev) {
+    $("capPrev").innerHTML = `<b>지난번</b> ${shortDate(prev.time)} · ${nf(val(prev, "max_depth_mm"), 1)} mm`;
+    drawDepth($("cvPrev"), prev, vmax, views[0]);
+  }
+  drawDepth($("cvCur"), m, vmax, views[views.length - 1]);
+
+  // 가로 / 세로 단면
+  secCharts.forEach((c) => c.destroy()); secCharts = [];
+  const [mp, mc] = prev ? metas : [null, metas[0]];
+  for (const [cv, key, axis] of [["secH", "section_h", "가로 위치"], ["secV", "section_v", "세로 위치"]]) {
+    const lines = [];
+    if (mp) lines.push({ label: `지난번 ${shortDate(prev.time)}`, ...mp[key], color: "#5b8def", dash: true });
+    if (mc) lines.push({ label: `이번 ${shortDate(m.time)}`, ...mc[key], color: "#d9822b" });
+    secCharts.push(sectionChart($(cv), lines, axis));
+  }
+  table();
+}
+
+function table() {
+  const chg = (m, p) => p ? `${diff(val(m, "max_depth_mm"), val(p, "max_depth_mm"))} mm` : "-";
+  $("rows").innerHTML = M.map((m, i) => `<tr class="click${i === cur ? " sel" : ""}" data-i="${i}"><td>${fmtDate(m.time)}${m.opinion ? " 💬" : ""}</td>
+    <td>${nf(val(m, "area_cm2"))} cm²</td><td>${nf(val(m, "max_depth_mm"))} mm</td><td>${chg(m, M[i - 1])}</td></tr>`).reverse().join("");
+  $("rows").querySelectorAll("tr.click").forEach((tr) => tr.onclick = () => { select(+tr.dataset.i); window.scrollTo({ top: 0, behavior: "smooth" }); });
+}
+
+const N = d.next_capture;
+if (N && N.due) {
+  $("due").hidden = $("dueSp").hidden = false;
+  $("due").className = "due" + (N.overdue ? " over" : "");
+  $("due").innerHTML = (N.overdue ? `촬영일이 지났어요 · ${shortDate(N.date)}` : "오늘은 상처 찍는 날이에요") + ` <a href="/capture">지금 찍기</a>`;
+}
+if (M.length) {
+  lineChart($("cDepth"), M, M.map((m) => val(m, "max_depth_mm")), "#d9822b", "가장 깊은 곳", select);
+  lineChart($("cArea"), M, M.map((m) => val(m, "area_cm2")), "#1f6feb", "넓이", select);
+  bell();
+  fillPick();
+  await select(M.length - 1);
+  if (location.hash === "#noti") { history.replaceState(null, "", "/patient"); openNoti(new Event("x")); }
+} else {
+  $("nums").innerHTML = `<tr><td class="sub">아직 측정 기록이 없어요</td></tr>`;
+  $("rows").innerHTML = `<tr><td colspan="4" class="sub">아직 측정 기록이 없어요.</td></tr>`;
+}
+</script>
+</body>
+</html>

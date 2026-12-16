@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>환자 상세 - 당뇨발 궤양 추적 관찰</title>
+<link rel="stylesheet" href="/static/css/app.css?v=20261216d">
+<style>.badtxt { color: var(--bad); }</style>
+<script type="importmap">
+{ "imports": { "three": "/static/vendor/three/three.module.js", "three/addons/": "/static/vendor/three/addons/" } }
+</script>
+<script src="/static/vendor/chart.umd.js"></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/clinician" style="color:inherit">당뇨발 궤양 추적 관찰</a>
+  <span class="sub">의료진</span>
+  <span class="who"><a href="/clinician">← 환자 목록</a> · <a href="/logout">로그아웃</a></span>
+</header>
+<main>
+  <h1 id="title">환자</h1>
+  <div class="sub" id="meta"></div>
+  <div class="space"></div>
+
+  <div class="grid g3">
+    <div class="card"><h2>면적 (cm²)</h2><div class="chart-box"><canvas id="cArea"></canvas></div></div>
+    <div class="card"><h2>최대 깊이 (mm)</h2><div class="chart-box"><canvas id="cDepth"></canvas></div></div>
+    <div class="card"><h2>첫 측정 대비 면적 변화 (%)</h2><div class="chart-box"><canvas id="cPar"></canvas></div></div>
+  </div>
+  <div class="space"></div>
+
+  <div class="card">
+    <h2>측정 기록</h2>
+    <div class="timeline" id="timeline"></div>
+  </div>
+  <div class="space"></div>
+
+  <div class="grid g2">
+    <div class="card">
+      <h2 id="selTitle">사진 위 깊이</h2>
+      <div class="imgbox sq"><canvas id="selDepth"></canvas></div>
+    </div>
+    <div class="card">
+      <h2>3D 표면</h2>
+      <div class="viewer sq" id="viewer">
+        <div class="tools"><button data-z="1">깊이 ×1</button><button data-z="2">×2</button><button data-z="4">×4</button></div>
+      </div>
+    </div>
+  </div>
+  <div class="space"></div>
+
+  <div class="grid g2">
+    <div class="card"><h2>가로 단면</h2><div class="chart-box"><canvas id="secH"></canvas></div></div>
+    <div class="card"><h2>세로 단면</h2><div class="chart-box"><canvas id="secV"></canvas></div></div>
+  </div>
+  <div class="space"></div>
+
+  <div class="grid g2">
+    <div class="card">
+      <h2>측정값</h2>
+      <div class="grid g2 kpis" id="selKpi"></div>
+      <div class="space"></div>
+      <dl class="kv" id="selMetrics"></dl>
+    </div>
+    <div class="card">
+      <h2>측정 신뢰도</h2>
+      <dl class="kv" id="selQuality"></dl>
+      <div class="space"></div>
+      <div class="row"><button class="primary" id="ackBtn">수신 확인</button><span class="sub" id="ackInfo"></span></div>
+    </div>
+  </div>
+  <div class="space"></div>
+
+  <div class="card" id="opCard">
+    <h2>소견 보내기</h2>
+    <textarea id="opText" placeholder="환자에게 보낼 소견"></textarea>
+    <div class="row" style="margin-top:8px">
+      <label>다음 촬영 <input type="date" id="opNext"></label>
+      <button class="primary" id="opSend">보내기</button>
+      <span class="sub" id="opInfo"></span>
+    </div>
+  </div>
+  <div class="space"></div>
+
+  <div class="card">
+    <h2>두 측정 비교</h2>
+    <div class="row">
+      <label>기준 <select id="cmpA"></select></label>
+      <label>비교 <select id="cmpB"></select></label>
+    </div>
+    <div class="space"></div>
+    <div class="grid g2">
+      <div><div class="sub" id="cmpALabel"></div><div class="imgbox sq"><canvas id="cmpACv"></canvas></div></div>
+      <div><div class="sub" id="cmpBLabel"></div><div class="imgbox sq"><canvas id="cmpBCv"></canvas></div></div>
+    </div>
+    <div class="space"></div>
+    <table id="cmpTable"></table>
+  </div>
+
+  <p class="notice" id="notice"></p>
+</main>
+<script type="module" src="/static/js/detail.js"></script>
+</body>
+</html>

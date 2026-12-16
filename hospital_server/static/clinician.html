@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>환자 목록 - 당뇨발 궤양 추적 관찰</title>
+<link rel="stylesheet" href="/static/css/app.css?v=20261216d">
+<style>#list th, #list td { white-space: nowrap; } #list td:nth-child(2) { white-space: normal; }
+  .addf { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
+  .addf label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--sub); }
+  .addf input { width: 100%; box-sizing: border-box; height: 40px; font-size: 15px; }
+  @media (max-width: 560px) { .addf { grid-template-columns: 1fr; } }
+  #aMsg.bad, #dMsg.bad { color: var(--bad); } button.danger { color: var(--bad); border-color: #f0c4c0; background: #fff; } .newtxt { color: var(--accent); }</style>
+</head>
+<body>
+<header class="top">
+  <span class="brand">당뇨발 궤양 추적 관찰</span>
+  <span class="sub">의료진</span>
+  <span class="who"><a href="/logout">로그아웃</a></span>
+</header>
+<main>
+  <div class="row" style="justify-content:space-between;align-items:center">
+    <h1 style="margin:0">환자 목록</h1>
+    <div class="row"><button class="primary" id="addBtn">환자 추가</button><button class="danger" id="delBtn">환자 삭제</button></div>
+  </div>
+  <div class="space"></div>
+  <div class="card" id="addCard" hidden>
+    <h2>환자 추가</h2>
+    <form id="addForm" class="addf">
+      <label>환자 ID<input type="text" id="aId" placeholder="예: DF-004" autocomplete="off" autocapitalize="characters"></label>
+      <label>비밀번호<input type="text" id="aPw" autocomplete="off"></label>
+      <label>상처 부위<input type="text" id="aSite" placeholder="예: 오른발 엄지 아래"></label>
+      <label>진단일<input type="date" id="aDiag"></label>
+      <div class="row" style="grid-column:1/-1">
+        <button class="primary" type="submit" id="aOk">등록</button>
+        <button type="button" id="aCancel">취소</button>
+        <span class="sub" id="aMsg"></span>
+      </div>
+    </form>
+  </div>
+  <div class="space" id="addSp" hidden></div>
+  <div class="card" id="delCard" hidden>
+    <h2>환자 삭제</h2>
+    <div class="row">
+      <select id="dSel" style="height:40px;font-size:15px;min-width:180px"></select>
+      <button class="danger" id="dOk">삭제</button>
+      <button type="button" id="dCancel">취소</button>
+      <span class="sub" id="dMsg"></span>
+    </div>
+  </div>
+  <div class="space" id="delSp" hidden></div>
+  <div class="card" style="padding:0; overflow-x:auto">
+    <table id="list">
+      <thead><tr><th>환자 ID</th><th>상처 부위</th><th>최근 측정</th><th>새 결과</th></tr></thead>
+      <tbody id="rows"><tr><td colspan="4" class="sub">불러오는 중…</td></tr></tbody>
+    </table>
+  </div>
+  <p class="notice" id="notice"></p>
+</main>
+<script type="module">
+import { getJSON, esc, fmtDate } from "/static/js/common.js";
+const $ = (id) => document.getElementById(id);
+const cfg = await getJSON("/api/config");
+$("notice").textContent = cfg.notice_final;
+const tb = $("rows");
+
+let ps = [];
+async function load() {
+ps = await getJSON("/api/patients");
+tb.innerHTML = ps.length ? ps.map((p) => `<tr class="click" data-id="${esc(p.id)}">
+    <td><b>${esc(p.id)}</b></td>
+    <td>${esc(p.site)}</td><td>${p.last ? fmtDate(p.last) : "-"}</td>
+    <td>${p.unacknowledged ? `<b class="newtxt">${p.unacknowledged}건</b>` : '<span class="sub">-</span>'}</td>
+  </tr>`).join("") : `<tr><td colspan="4" class="sub">등록된 환자가 없습니다.</td></tr>`;
+tb.querySelectorAll("tr.click").forEach((tr) => tr.onclick = () => location.href = "/clinician/" + tr.dataset.id);
+}
+await load();
+
+// ---------- 환자 추가 ----------
+const showAdd = (on) => { $("addCard").hidden = $("addSp").hidden = !on; if (on) { showDel(false); $("aId").focus(); } };
+const showDel = (on) => { $("delCard").hidden = $("delSp").hidden = !on; if (on) showAdd(false); };
+$("addBtn").onclick = () => { $("addForm").reset(); $("aMsg").textContent = ""; showAdd(true); };
+$("aCancel").onclick = () => showAdd(false);
+$("aId").oninput = () => { $("aId").value = $("aId").value.toUpperCase(); };
+// ---------- 환자 삭제 ----------
+$("delBtn").onclick = () => {
+  $("dSel").innerHTML = ps.map((p) => `<option value="${esc(p.id)}">${esc(p.id)}${p.site ? " · " + esc(p.site) : ""}</option>`).join("");
+  $("dMsg").textContent = ""; showDel(true);
+};
+$("dCancel").onclick = () => showDel(false);
+$("dOk").onclick = async () => {
+  const id = $("dSel").value, p = ps.find((x) => x.id === id);
+  if (!id) return;
+  if (!confirm(`${id} 환자를 삭제할까요?\n\n환자 목록과 로그인에서 빠집니다. 측정 기록 ${p?.n ?? 0}건은 서버의 store/deleted 폴더로 옮겨 둡니다.`)) return;
+  const r = await fetch(`/api/patients/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (!r.ok) { $("dMsg").className = "bad"; $("dMsg").textContent = (await r.json().catch(() => ({}))).error || "삭제하지 못했습니다"; return; }
+  showDel(false);
+  await load();
+};
+
+$("addForm").onsubmit = async (e) => {
+  e.preventDefault();
+  $("aOk").disabled = true; $("aMsg").className = "sub"; $("aMsg").textContent = "";
+  const r = await fetch("/api/patients", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: $("aId").value.trim(), password: $("aPw").value, site: $("aSite").value, diagnosed: $("aDiag").value || null }) });
+  const j = await r.json().catch(() => ({}));
+  $("aOk").disabled = false;
+  if (!r.ok) { $("aMsg").className = "bad"; $("aMsg").textContent = j.error || "등록하지 못했습니다"; return; }
+  showAdd(false);
+  await load();
+};
+</script>
+</body>
+</html>

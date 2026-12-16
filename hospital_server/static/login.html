@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>로그인 - 당뇨발 궤양 추적 관찰</title>
+<link rel="stylesheet" href="/static/css/app.css?v=20261216d">
+<style>
+  .login { max-width: 380px; margin: 9vh auto 0; }
+  .login h1 { margin-bottom: 2px; }
+  .login label { display: block; font-size: 13px; color: var(--sub); margin: 14px 0 4px; }
+  .login input { width: 100%; }
+  .login button { width: 100%; margin-top: 18px; padding: 10px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="card login">
+    <h1>당뇨발 궤양 추적 관찰</h1>
+    <div class="sub">환자 또는 의료진 계정으로 로그인하세요.</div>
+    <form id="f">
+      <label for="id">아이디</label>
+      <input type="text" id="id" autocomplete="username" required>
+      <label for="pw">비밀번호</label>
+      <input type="password" id="pw" autocomplete="current-password" required>
+      <button class="primary" type="submit">로그인</button>
+    </form>
+    <div class="space"></div>
+    <div id="msg"></div>
+  </div>
+</main>
+<script>
+document.getElementById("f").onsubmit = async (e) => {
+  e.preventDefault();
+  const r = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: document.getElementById("id").value.trim(), password: document.getElementById("pw").value }) });
+  const j = await r.json();
+  if (j.ok) location.href = j.next;
+  else document.getElementById("msg").innerHTML = `<div class="msg err">${j.error}</div>`;
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>측정 - 당뇨발 궤양 추적 관찰</title>
+<link rel="stylesheet" href="/static/css/app.css?v=20261216d">
+<style>
+  main { max-width: 760px; }
+  .live { position: relative; background: #0f1720; border-radius: 8px; overflow: hidden; aspect-ratio: 4 / 3; }
+  .live img, .live canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .gauge { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+  .gauge .kpi { background: #f7f9fb; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .guide { margin-top: 10px; font-size: 16px; font-weight: 600; min-height: 26px; }
+  .guide.ok { color: var(--good); }
+  .guide.adj { color: var(--warn); }
+  .big { width: 100%; padding: 14px; font-size: 17px; font-weight: 700; margin-top: 12px; line-height: 26px; }
+  #drawCv { width: 100%; display: block; border-radius: 8px; touch-action: none; cursor: crosshair; }
+  .hide { display: none; }
+  .checks { list-style: none; padding: 0; margin: 12px 0 0; border: 1px solid var(--line); border-radius: 8px; }
+  .checks li { display: grid; grid-template-columns: 26px 72px 70px 1fr; align-items: center; gap: 4px;
+               padding: 9px 10px; border-top: 1px solid var(--line); font-size: 14px; }
+  .checks li:first-child { border-top: 0; }
+  .checks .mark { width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+                  font-weight: 700; color: #fff; background: var(--muted); font-size: 13px; }
+  .checks li.ok .mark { background: var(--good); }
+  .checks li.no .mark { background: #d9822b; }
+  .checks .name { font-weight: 600; }
+  .checks .val { font-weight: 700; font-size: 16px; }
+  .checks .note { color: var(--sub); font-size: 13px; }
+  button.primary:disabled { background: #b9c3cf; border-color: #b9c3cf; }
+  .guide2 { font-size: 14px; margin-bottom: 8px; padding: 8px 10px; border-radius: 8px; background: var(--accent-bg); }
+  .guide2.warn { background: #fff4e0; }
+  .linkbtn { display: block; box-sizing: border-box; text-align: center; text-decoration: none; }
+  .login { max-width: 380px; margin: 6vh auto 0; }
+  .login h1 { margin-bottom: 2px; }
+  .login label { display: block; font-size: 13px; color: var(--sub); margin: 14px 0 4px; }
+  .login input { width: 100%; }
+  .login button { width: 100%; margin-top: 18px; padding: 10px; }
+</style>
+</head>
+<body>
+<header class="top">
+  <span class="brand">측정</span>
+  <span class="sub" id="cam">카메라 확인 중…</span>
+  <span class="who hide" id="whoBar"><a id="homeLink" href="#">홈</a> · <a id="whoChange" href="#">로그아웃</a></span>
+</header>
+<main>
+  <div class="card login" id="who">
+    <h1>측정 시작</h1>
+    <div class="sub">환자 아이디와 비밀번호를 입력하세요.</div>
+    <form id="whoForm">
+      <label for="pid">아이디</label>
+      <input type="text" id="pid" placeholder="예: DF-001" autocomplete="username" autocapitalize="characters">
+      <label for="ppw">비밀번호</label>
+      <input type="password" id="ppw" autocomplete="current-password">
+      <button id="whoOk" class="primary" type="submit">확인</button>
+    </form>
+    <div id="whoMsg" class="msg err" style="display:none;margin-top:12px"></div>
+  </div>
+
+  <!-- 맞추기 -->
+  <div class="card hide" id="stepLive">
+    <h2>카메라 맞추기</h2>
+    <div class="live"><img id="live" src="/stream" alt="실시간 영상"><canvas id="arrow" width="640" height="480"></canvas></div>
+    <div class="guide2" style="margin-top:8px">촬영 전 발을 깨끗이 닦고 연고·거즈를 떼 주세요.</div>
+    <ul class="checks">
+      <li id="ckDist"><span class="mark">·</span><span class="name">거리</span><span class="val" id="dist">-</span><span class="note" id="distNote"></span></li>
+      <li id="ckTilt"><span class="mark">·</span><span class="name">기울기</span><span class="val" id="tilt">-</span><span class="note" id="tiltNote"></span></li>
+      <li id="ckPos"><span class="mark">·</span><span class="name">상처 위치</span><span class="val" id="pos">-</span><span class="note" id="posNote"></span></li>
+    </ul>
+    <div class="guide" id="guide"></div>
+    <button class="primary big" id="shot" disabled>촬영</button>
+  </div>
+
+  <!-- 경계 그리기 -->
+  <div class="card hide" id="stepDraw">
+    <h2>상처 경계 확인</h2>
+    <div class="guide2" id="drawGuide"></div>
+    <canvas id="drawCv" width="640" height="640"></canvas>
+    <div class="row" style="margin-top:10px">
+      <button id="delPt" disabled>선택한 점 지우기</button>
+      <button id="resetAi">자동 경계로 되돌리기</button>
+      <button id="clear">지우고 직접 그리기</button>
+      <button id="retake">다시 촬영</button>
+    </div>
+    <button class="primary big" id="measure">보내기</button>
+  </div>
+
+  <!-- 결과 -->
+  <div class="card hide" id="stepDone">
+    <h2>결과</h2>
+    <div id="result"></div>
+    <button class="primary big" id="again">새로 측정</button>
+  </div>
+</main>
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const nf = (v, d = 1) => (v == null || isNaN(v) ? "-" : (Math.round(v * 10 ** d) / 10 ** d).toFixed(d));
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+try { $("pid").value = (localStorage.getItem("pid") || "").toUpperCase(); } catch {}
+$("pid").oninput = () => { const el = $("pid"), at = el.selectionStart; el.value = el.value.toUpperCase(); try { el.setSelectionRange(at, at); } catch {} };
+$("pid").onchange = () => { $("pid").value = $("pid").value.trim().toUpperCase(); try { localStorage.setItem("pid", $("pid").value); } catch {} };
+
+// 환자 확인: 처음에 한 번만 (환자 홈의 [상처 찍기]로 오면 표로 바로 확인). 보낼 때는 서버가 준 촬영용 표를 쓴다
+let patient = null;
+function setPatient(p) {          // 로그인 전: 로그인 칸만 / 로그인 후: 촬영 화면만
+  patient = p;
+  $("who").classList.toggle("hide", !!p);
+  $("whoBar").classList.toggle("hide", !p);
+  if (p) show("stepLive"); else ["stepLive", "stepDraw", "stepDone"].forEach((s) => $(s).classList.add("hide"));
+}
+$("whoForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const id = $("pid").value.trim().toUpperCase(), pw = $("ppw").value;
+  $("whoMsg").style.display = "none";
+  if (!id || !pw) { $("whoMsg").textContent = "환자 ID 와 비밀번호를 입력해 주세요."; $("whoMsg").style.display = ""; return; }
+  $("whoOk").disabled = true; $("whoOk").textContent = "확인 중…";
+  let res;
+  try {
+    const r = await fetch("/api/patient-check", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ patient: id, password: pw }) });
+    res = r.headers.get("content-type")?.includes("json") ? await r.json() : { ok: false, error: await r.text() };
+  } catch (e) { res = { ok: false, error: e.message }; }
+  $("whoOk").disabled = false; $("whoOk").textContent = "확인";
+  if (res.ok) { setPatient({ id: res.patient, token: res.token }); $("ppw").value = ""; }
+  else { $("whoMsg").textContent = res.error || "확인 실패"; $("whoMsg").style.display = ""; }
+};
+$("whoChange").onclick = (e) => { e.preventDefault(); setPatient(null); $("ppw").focus(); };
+
+// 환자 홈에서 [상처 찍기]로 왔으면 (?t=표) 로그인 없이 바로 시작
+{
+  const t = new URLSearchParams(location.search).get("t");
+  if (t) {
+    history.replaceState(null, "", location.pathname);
+    $("who").classList.add("hide");
+    fetch("/api/patient-check", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: t }) })
+      .then((r) => r.json()).then((res) => {
+        if (res.ok) setPatient({ id: res.patient, token: res.token });
+        else { $("who").classList.remove("hide"); }
+      }).catch(() => $("who").classList.remove("hide"));
+  }
+}
+
+// ---------- 1. 실시간 거리, 기울기, 상처 위치 ----------
+let last = null;
+function drawOverlay(st) {
+  const cv = $("arrow"), ctx = cv.getContext("2d");
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  if (!st.found) return;
+  // 상처 윤곽 (깊이로 찾은 파인 곳): 위치가 맞으면 초록, 아니면 주황
+  if (st.wound_found && st.wound_contour?.length > 2) {
+    ctx.beginPath(); st.wound_contour.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath();
+    ctx.fillStyle = st.position_ok ? "rgba(26,127,75,.18)" : "rgba(217,130,43,.18)"; ctx.fill();
+    ctx.lineWidth = 3; ctx.strokeStyle = st.position_ok ? "#1a7f4b" : "#d9822b"; ctx.stroke();
+  }
+  if (st.vertical_ok) return;
+  // 기울기 화살표: 렌즈가 보는 방향을 돌릴 쪽
+  const len = Math.min(40 + Math.hypot(st.turn_x_deg, st.turn_y_deg) * 12, 190);
+  const a = Math.atan2(st.turn_y_deg, st.turn_x_deg);
+  const cx = 320, cy = 240, ex = cx + Math.cos(a) * len, ey = cy + Math.sin(a) * len;
+  const col = st.tilt_ok ? "rgba(31,111,235,.9)" : "rgba(255,150,30,.95)";
+  ctx.lineWidth = 10; ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(ex, ey); ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(ex + Math.cos(a) * 18, ey + Math.sin(a) * 18);
+  ctx.lineTo(ex + Math.cos(a + 2.4) * 26, ey + Math.sin(a + 2.4) * 26);
+  ctx.lineTo(ex + Math.cos(a - 2.4) * 26, ey + Math.sin(a - 2.4) * 26);
+  ctx.fill();
+}
+
+function dirText(st) {
+  const parts = [];
+  if (Math.abs(st.turn_x_deg) >= 0.5) parts.push(`${st.turn_x_deg > 0 ? "오른쪽" : "왼쪽"}으로 ${nf(Math.abs(st.turn_x_deg))}°`);
+  if (Math.abs(st.turn_y_deg) >= 0.5) parts.push(`${st.turn_y_deg > 0 ? "아래쪽" : "위쪽"}으로 ${nf(Math.abs(st.turn_y_deg))}°`);
+  return parts.join(", ");
+}
+
+function setCheck(id, state) { $(id).className = state; $(id).querySelector(".mark").textContent = state === "ok" ? "✓" : state === "no" ? "!" : "·"; }
+
+async function poll() {
+  try {
+    const st = await (await fetch("/api/status")).json();
+    last = st; if (st.server_view) $("homeLink").href = st.server_view + "/home";
+    const C = st.config;
+    $("cam").textContent = "카메라: " + st.camera;
+    if (!st.found) {
+      ["ckDist", "ckTilt", "ckPos"].forEach((k) => setCheck(k, ""));
+      $("dist").textContent = "-"; $("tilt").textContent = "-"; $("pos").textContent = "-";
+      $("distNote").textContent = ""; $("tiltNote").textContent = ""; $("posNote").textContent = "";
+      $("guide").className = "guide adj";
+      $("guide").textContent = "피부면을 찾지 못했어요. 상처와 주변 피부를 비춰 주세요.";
+    } else {
+      const [lo, hi] = C.distance_mm;
+      setCheck("ckDist", st.distance_ok ? "ok" : "no");
+      $("dist").textContent = `${nf(st.distance_mm / 10)} cm`;
+      $("distNote").textContent = st.distance_ok ? `기준 ${lo / 10}~${hi / 10} cm` : `${st.distance_mm < lo ? "너무 가까움" : "너무 멂"} · 기준 ${lo / 10}~${hi / 10} cm`;
+      setCheck("ckTilt", st.tilt_ok ? "ok" : "no");
+      $("tilt").textContent = `${nf(st.tilt_deg)}°`;
+      $("tiltNote").textContent = st.vertical_ok ? `수직 OK (${C.vertical_ok_deg}° 이내)` : st.tilt_ok ? `허용 (${C.tilt_max_deg}° 이내) · ${C.vertical_ok_deg}° 이내면 최적` : `기울기 큼 · ${C.tilt_max_deg}° 이내로`;
+      setCheck("ckPos", st.position_ok ? "ok" : "no");
+      $("pos").textContent = st.position_ok ? "원 안" : st.wound_found ? "조정" : "못 찾음";
+      $("posNote").textContent = st.wound_found ? `파인 깊이 약 ${nf(st.wound_depth_mm)} mm` : "";
+      $("guide").className = "guide " + (st.all_ok ? "ok" : "adj");
+      $("guide").textContent = st.all_ok ? (st.vertical_ok ? "좋아요. 촬영하세요." : `촬영할 수 있어요. 화살표 쪽(${dirText(st)})으로 조금 더 돌리면 최적이에요.`)
+        : !st.distance_ok ? (st.distance_mm < lo ? "카메라를 조금 멀리 해 주세요." : "카메라를 조금 가까이 해 주세요.")
+        : !st.position_ok ? st.wound_msg
+        : `렌즈가 보는 방향을 화살표 쪽(${dirText(st)})으로 돌려 주세요.`;
+    }
+    if (!patient) { $("guide").className = "guide adj"; $("guide").textContent = "먼저 위에서 환자 ID 와 비밀번호를 확인해 주세요."; }
+    $("shot").disabled = !st.all_ok || !patient;
+    drawOverlay(st);
+  } catch { $("cam").textContent = "촬영 앱에 연결 안 됨"; $("shot").disabled = true; }
+  setTimeout(poll, 250);
+}
+poll();
+
+// ---------- 2. 촬영, 경계 확인 (AI 제안 → 사용자가 고침) ----------
+let shot = null, pts = [], aiPts = [], img = null, view = { x: 0, y: 0, s: 480 };   // pts 는 원본 사진(640x480) 좌표
+let source = "manual", sel = -1, drag = -1, drawMode = false;
+const show = (id) => ["stepLive", "stepDraw", "stepDone"].forEach((s) => $(s).classList.toggle("hide", s !== id));
+const toCv = ([x, y]) => [(x - view.x) * 640 / view.s, (y - view.y) * 640 / view.s];
+const toImg = ([x, y]) => [view.x + x * view.s / 640, view.y + y * view.s / 640];
+
+function setSource(s) {
+  source = s;
+}
+
+function redraw() {
+  const cv = $("drawCv"), ctx = cv.getContext("2d");
+  ctx.drawImage(img, view.x, view.y, view.s, view.s, 0, 0, cv.width, cv.height);
+  const cp = pts.map(toCv);
+  if (cp.length) {
+    ctx.beginPath(); ctx.moveTo(cp[0][0], cp[0][1]);
+    cp.slice(1).forEach(([x, y]) => ctx.lineTo(x, y));
+    if (cp.length > 2) { ctx.closePath(); ctx.fillStyle = "rgba(255,220,0,.22)"; ctx.fill(); }
+    ctx.lineWidth = 3; ctx.strokeStyle = "#ffdc00"; ctx.stroke();
+    cp.forEach(([x, y], i) => {
+      ctx.beginPath(); ctx.arc(x, y, i === sel ? 13 : 8, 0, 7);
+      ctx.fillStyle = i === sel ? "#ff5a00" : "#ffdc00"; ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = "#000"; ctx.stroke();
+    });
+  }
+  $("measure").disabled = pts.length < 3;
+  $("delPt").disabled = sel < 0 || pts.length <= 3;
+  $("resetAi").disabled = aiPts.length < 3;
+}
+
+// 화면 좌표 -> 캔버스(640) 좌표, 손가락 판정 거리는 화면 기준 20px
+function canvasPos(e) {
+  const cv = $("drawCv"), b = cv.getBoundingClientRect();
+  return { p: [(e.clientX - b.left) * 640 / b.width, (e.clientY - b.top) * 640 / b.height], tol: 20 * 640 / b.width };
+}
+function nearestVertex(p, tol) {
+  let best = -1, bd = tol;
+  pts.map(toCv).forEach((q, i) => { const d = Math.hypot(q[0] - p[0], q[1] - p[1]); if (d < bd) { bd = d; best = i; } });
+  return best;
+}
+function nearestEdge(p, tol) {
+  const cp = pts.map(toCv);
+  let best = -1, bd = tol;
+  for (let i = 0; i < cp.length; i++) {
+    const a = cp[i], c = cp[(i + 1) % cp.length], dx = c[0] - a[0], dy = c[1] - a[1];
+    const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+    const d = Math.hypot(a[0] + t * dx - p[0], a[1] + t * dy - p[1]);
+    if (d < bd) { bd = d; best = i; }
+  }
+  return best;
+}
+const edited = () => { if (source === "auto") setSource("auto_edited"); };
+
+$("drawCv").addEventListener("pointerdown", (e) => {
+  const { p, tol } = canvasPos(e);
+  $("drawCv").setPointerCapture(e.pointerId);
+  const v = nearestVertex(p, tol);
+  if (v >= 0) { sel = v; drag = v; redraw(); return; }                 // 점 잡기
+  if (drawMode || pts.length < 3) { pts.push(toImg(p)); sel = pts.length - 1; redraw(); return; }   // 직접 그리기
+  const ed = nearestEdge(p, tol);
+  if (ed >= 0) { pts.splice(ed + 1, 0, toImg(p)); sel = ed + 1; drag = ed + 1; edited(); redraw(); return; }   // 선 위에 점 추가
+  sel = -1; redraw();
+});
+$("drawCv").addEventListener("pointermove", (e) => {
+  if (drag < 0) return;
+  pts[drag] = toImg(canvasPos(e).p); edited(); redraw();
+});
+const endDrag = () => { drag = -1; };
+$("drawCv").addEventListener("pointerup", endDrag);
+$("drawCv").addEventListener("pointercancel", endDrag);
+
+$("delPt").onclick = () => { if (sel >= 0 && pts.length > 3) { pts.splice(sel, 1); sel = -1; edited(); redraw(); } };
+$("resetAi").onclick = () => { pts = aiPts.map((q) => [...q]); sel = -1; drawMode = false; setSource("auto"); redraw(); };
+$("clear").onclick = () => { pts = []; sel = -1; drawMode = true; setSource("manual");
+  $("drawGuide").className = "guide2 hide"; redraw(); };
+$("retake").onclick = () => show("stepLive");
+$("again").onclick = () => show("stepLive");
+
+$("shot").onclick = async () => {
+  if (!patient) { alert("환자 ID 와 비밀번호를 먼저 확인해 주세요."); return; }
+  if (!last?.all_ok) return;                        // 버튼이 잠겨 있지만 한 번 더 확인
+  $("shot").disabled = true; $("shot").textContent = "촬영하고 경계 찾는 중…";
+  try {
+    const r = await fetch("/api/capture", { method: "POST" });
+    if (!r.ok) throw new Error(await r.text());
+    shot = await r.json();
+    view = shot.view;
+    aiPts = shot.ai?.points || [];
+    if (aiPts.length >= 3) {                       // 자동 경계에 맞춰 더 확대 (경계 크기의 2.2배, 손가락으로 고치기 쉽게)
+      const xs = aiPts.map((q) => q[0]), ys = aiPts.map((q) => q[1]);
+      const side = Math.min(480, Math.max(120, Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) * 2.2));
+      const cx = (Math.max(...xs) + Math.min(...xs)) / 2, cy = (Math.max(...ys) + Math.min(...ys)) / 2;
+      view = { x: Math.min(Math.max(cx - side / 2, 0), 640 - side), y: Math.min(Math.max(cy - side / 2, 0), 480 - side), s: side };
+    }
+    img = new Image();
+    img.onload = () => {
+      sel = -1;
+      if (aiPts.length >= 3) {
+        pts = aiPts.map((q) => [...q]); drawMode = false; setSource("auto");
+        $("drawGuide").className = "guide2 hide";
+      } else {
+        pts = []; drawMode = true; setSource("manual");
+        $("drawGuide").className = "guide2 warn";
+        $("drawGuide").textContent = "가장자리를 따라 탭해 주세요";
+      }
+      redraw(); show("stepDraw");
+    };
+    img.src = shot.photo;
+  } catch (e) { alert("촬영 실패: " + e.message); }
+  $("shot").disabled = false; $("shot").textContent = "촬영";
+};
+
+// ---------- 측정하고 보내기 ----------
+$("measure").onclick = async () => {
+  $("measure").disabled = true; $("measure").textContent = "보내는 중…";
+  let res;
+  try {
+    const r = await fetch("/api/send", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ base: shot.base, patient: patient.id, token: patient.token, points: pts, source }) });
+    res = r.headers.get("content-type")?.includes("json") ? await r.json() : { ok: false, error: await r.text() };
+  } catch (e) { res = { ok: false, error: e.message }; }
+  $("measure").textContent = "보내기"; $("measure").disabled = false;
+  if (!res.ok) {
+    // 실패하면 경계 화면에 그대로 남겨서, ID 를 고치고 다시 보낼 수 있게
+    alert("보내지 못했어요\n" + res.error + "\n\n찍은 사진과 경계는 그대로 있어요. 고친 뒤 다시 보내기를 눌러 주세요.");
+    return;
+  } else {
+    const m = res.metrics;
+    $("result").innerHTML =
+      `<div class="gauge"><div class="kpi"><div class="label">면적</div><div class="value">${nf(m.area_cm2, 2)}<small>cm²</small></div></div>` +
+      `<div class="kpi"><div class="label">최대 깊이</div><div class="value">${nf(m.max_depth_mm, 2)}<small>mm</small></div></div></div>` +
+      `<div class="space"></div><dl class="kv">` +
+      `<dt>촬영 거리</dt><dd>${nf(m.distance_mm / 10)} cm</dd>` +
+      `<dt>기울기</dt><dd>${m.tilt_deg != null ? nf(m.tilt_deg) + "°" : "-"}</dd>` +
+      (res.warnings.length ? `<dt>품질</dt><dd>${res.warnings.map(esc).join("<br>")}</dd>` : "") + `</dl>` +
+      `<div class="space"></div>` +
+      `<div class="msg ok">저장했어요</div>` +
+      `<a class="btn primary big linkbtn" href="${esc(last?.server_view || "")}/auto-login?t=${encodeURIComponent(res.login_ticket || "")}">결과 화면 보기</a>`;
+  }
+  show("stepDone");
+};
+</script>
+</body>
+</html>

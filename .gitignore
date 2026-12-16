@@ -1,0 +1,20 @@
+# 각자 컴퓨터에서 만드는 것
+.venv/
+__pycache__/
+*.pyc
+
+# 환자 기록, 계정, 로그인 비밀키
+hospital_server/store/
+
+# 찍은 원본 데이터
+capture_device/data/*
+!capture_device/data/.keep
+
+# HTTPS 개인키
+certs/
+*.key
+
+# 기타
+*.tmp
+_vscode_launch.json
+cleanup_once.bat

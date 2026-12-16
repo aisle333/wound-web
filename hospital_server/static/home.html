@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>홈 - 당뇨발 궤양 추적 관찰</title>
+<link rel="stylesheet" href="/static/css/app.css?v=20261216d">
+<style>
+  main { max-width: 520px; }
+  .choice { display: grid; gap: 12px; }
+  .choice a { display: flex; align-items: center; gap: 16px; padding: 22px 20px; border-radius: 14px; text-decoration: none;
+              border: 1px solid var(--line); background: var(--card); color: var(--text); font-size: 20px; font-weight: 700; }
+  .choice a .ic { font-size: 30px; }
+  .choice a.main { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .choice a .s { display: block; font-size: 13px; font-weight: 500; opacity: .8; margin-top: 2px; }
+</style>
+</head>
+<body>
+<header class="top">
+  <span class="brand">내 상처 기록</span>
+  <span class="sub" id="who"></span>
+  <span class="who"><a href="/logout">로그아웃</a></span>
+</header>
+<main>
+  <div class="msg err" id="devOff" hidden>촬영 기기가 연결되지 않았어요</div>
+  <div class="space" id="devOffSp" hidden></div>
+  <div class="due" id="due" hidden></div>
+  <div class="space" id="dueSp" hidden></div>
+  <a class="alert" id="alert" href="/patient#noti" hidden></a>
+  <div class="space" id="alertSp" hidden></div>
+
+  <div class="choice">
+    <a href="/capture" id="goCap" class="main"><span class="ic">📷</span><span>상처 찍기<span class="s" id="capSub"></span></span></a>
+    <a href="/patient"><span class="ic">📋</span><span>기록 보기<span class="s" id="recSub"></span></span></a>
+  </div>
+</main>
+<script type="module">
+import { getJSON, fmtDate, shortDate } from "/static/js/common.js";
+const $ = (id) => document.getElementById(id);
+if (new URLSearchParams(location.search).get("device") === "off") {
+  $("devOff").hidden = $("devOffSp").hidden = false;
+  history.replaceState(null, "", "/home");
+}
+const d = await getJSON("/api/my-records");
+const M = d.measurements, N = d.next_capture;
+$("who").textContent = d.patient.id;
+$("recSub").textContent = M.length ? `마지막 촬영 ${fmtDate(M[M.length - 1].time)}` : "";
+
+// 의료진이 정한 다음 촬영일
+if (N && !N.done) {
+  if (N.due) {
+    $("due").hidden = $("dueSp").hidden = false;
+    $("due").className = "due" + (N.overdue ? " over" : "");
+    $("due").textContent = N.overdue ? `촬영일이 지났어요 · ${shortDate(N.date)}` : "오늘은 상처 찍는 날이에요";
+  }
+  $("capSub").textContent = `다음 촬영 ${N.date}`;
+}
+
+// 안 읽은 의료진 소견
+const unread = M.filter((m) => m.opinion && !m.opinion.read);
+if (unread.length) {
+  $("alert").hidden = $("alertSp").hidden = false;
+  $("alert").textContent = `새 의료진 소견이 왔어요 · ${shortDate(unread[unread.length - 1].opinion.at)}`;
+}
+</script>
+</body>
+</html>

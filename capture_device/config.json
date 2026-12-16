@@ -1,0 +1,20 @@
+{
+  "_설명": "촬영 기기 설정. server 는 병원 서버 주소, device_key 는 병원 서버 config.json 의 device_key 와 같아야 한다.",
+  "server": "http://127.0.0.1:5000",
+  "device_key": "demo-device-key-change-me",
+  "distance_mm": [
+    300,
+    500
+  ],
+  "target_mm": 400,
+  "vertical_ok_deg": 3.0,
+  "ring": [
+    0.2,
+    0.45
+  ],
+  "arrow_flip_x": false,
+  "arrow_flip_y": false,
+  "preview_fps": 12,
+  "tilt_max_deg": 15.0,
+  "_note": "거리 30~50 cm 는 REQ-S-03 값(병원 서버 quality.distance_mm 과 같게), 허용 기울기 15도는 임시값(RA 확인 후 수정). 3도 이내는 '수직 OK(최적)' 표시용"
+}

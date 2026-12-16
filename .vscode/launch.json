@@ -1,0 +1,62 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "[병원 서버] 켜기 (폰에서도 접속)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/hospital_server/app.py",
+      "cwd": "${workspaceFolder}/hospital_server",
+      "console": "integratedTerminal",
+      "args": [
+        "--host",
+        "0.0.0.0"
+      ]
+    },
+    {
+      "name": "[병원 서버] 데모 데이터 초기화",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/hospital_server/make_demo_data.py",
+      "cwd": "${workspaceFolder}/hospital_server",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "[촬영 기기] 켜기 (D435i 카메라)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/capture_device/capture_server.py",
+      "cwd": "${workspaceFolder}/capture_device",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "[촬영 기기] 켜기 (가짜 영상, 카메라 없이)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/capture_device/capture_server.py",
+      "cwd": "${workspaceFolder}/capture_device",
+      "console": "integratedTerminal",
+      "args": [
+        "--fake"
+      ]
+    }
+  ],
+  "compounds": [
+    {
+      "name": "시연: 병원 서버 + 촬영 기기(카메라)",
+      "configurations": [
+        "[병원 서버] 켜기 (폰에서도 접속)",
+        "[촬영 기기] 켜기 (D435i 카메라)"
+      ],
+      "stopAll": true
+    },
+    {
+      "name": "시연: 병원 서버 + 촬영 기기(가짜 영상)",
+      "configurations": [
+        "[병원 서버] 켜기 (폰에서도 접속)",
+        "[촬영 기기] 켜기 (가짜 영상, 카메라 없이)"
+      ],
+      "stopAll": true
+    }
+  ]
+}

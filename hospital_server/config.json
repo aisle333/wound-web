@@ -1,0 +1,19 @@
+{
+  "_설명": "병원 서버 설정. device_key 는 촬영 기기 config.json 의 device_key 와 같아야 한다.",
+  "device_key": "demo-device-key-change-me",
+  "notice_final": "이 화면의 수치는 경과 관찰을 돕는 측정 정보이며, 최종 판단은 의료진이 합니다.",
+  "depth_tol_mm": 1.0,
+  "quality": {
+    "distance_mm": [
+      300,
+      500
+    ],
+    "plane_rms_mm": 1.5,
+    "filled_ratio": 0.2
+  },
+  "_note": "거리 30~50 cm 는 측정 도구 주석의 REQ-S-03 값. 품질 경고 기준.",
+  "capture_url": "",
+  "_capture_url": "환자 홈 [상처 찍기] 가 여는 촬영 기기 주소. 비우면 서버와 같은 컴퓨터의 :5001",
+  "use_ai": false,
+  "_use_ai": "자동 경계에 AI 를 섞을지. false 면 깊이만 (시연·몰드 시험). true 면 깊이 + AI (얕을수록 AI 비중이 커짐)"
+}
