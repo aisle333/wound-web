@@ -154,26 +154,6 @@ function drawOverlay(st) {
     ctx.fillStyle = st.position_ok ? "rgba(26,127,75,.18)" : "rgba(217,130,43,.18)"; ctx.fill();
     ctx.lineWidth = 3; ctx.strokeStyle = st.position_ok ? "#1a7f4b" : "#d9822b"; ctx.stroke();
   }
-  if (st.vertical_ok) return;
-  // 기울기 화살표: 렌즈가 보는 방향을 돌릴 쪽
-  const len = Math.min(40 + Math.hypot(st.turn_x_deg, st.turn_y_deg) * 12, 190);
-  const a = Math.atan2(st.turn_y_deg, st.turn_x_deg);
-  const cx = 320, cy = 240, ex = cx + Math.cos(a) * len, ey = cy + Math.sin(a) * len;
-  const col = st.tilt_ok ? "rgba(31,111,235,.9)" : "rgba(255,150,30,.95)";
-  ctx.lineWidth = 10; ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineCap = "round";
-  ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(ex, ey); ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(ex + Math.cos(a) * 18, ey + Math.sin(a) * 18);
-  ctx.lineTo(ex + Math.cos(a + 2.4) * 26, ey + Math.sin(a + 2.4) * 26);
-  ctx.lineTo(ex + Math.cos(a - 2.4) * 26, ey + Math.sin(a - 2.4) * 26);
-  ctx.fill();
-}
-
-function dirText(st) {
-  const parts = [];
-  if (Math.abs(st.turn_x_deg) >= 0.5) parts.push(`${st.turn_x_deg > 0 ? "오른쪽" : "왼쪽"}으로 ${nf(Math.abs(st.turn_x_deg))}°`);
-  if (Math.abs(st.turn_y_deg) >= 0.5) parts.push(`${st.turn_y_deg > 0 ? "아래쪽" : "위쪽"}으로 ${nf(Math.abs(st.turn_y_deg))}°`);
-  return parts.join(", ");
 }
 
 function setCheck(id, state) { $(id).className = state; $(id).querySelector(".mark").textContent = state === "ok" ? "✓" : state === "no" ? "!" : "·"; }
@@ -194,20 +174,19 @@ async function poll() {
       const [lo, hi] = C.distance_mm;
       setCheck("ckDist", st.distance_ok ? "ok" : "no");
       $("dist").textContent = `${nf(st.distance_mm / 10)} cm`;
-      $("distNote").textContent = st.distance_ok ? `기준 ${lo / 10}~${hi / 10} cm` : `${st.distance_mm < lo ? "너무 가까움" : "너무 멂"} · 기준 ${lo / 10}~${hi / 10} cm`;
+      $("distNote").textContent = st.distance_ok ? "" : st.distance_mm < lo ? "너무 가까움" : "너무 멂";
       setCheck("ckTilt", st.tilt_ok ? "ok" : "no");
       $("tilt").textContent = `${nf(st.tilt_deg)}°`;
-      $("tiltNote").textContent = st.vertical_ok ? `수직 OK (${C.vertical_ok_deg}° 이내)` : st.tilt_ok ? `허용 (${C.tilt_max_deg}° 이내) · ${C.vertical_ok_deg}° 이내면 최적` : `기울기 큼 · ${C.tilt_max_deg}° 이내로`;
+      $("tiltNote").textContent = st.vertical_ok ? "수직" : st.tilt_ok ? "" : "기울기 큼";
       setCheck("ckPos", st.position_ok ? "ok" : "no");
       $("pos").textContent = st.position_ok ? "원 안" : st.wound_found ? "조정" : "못 찾음";
-      $("posNote").textContent = st.wound_found ? `파인 깊이 약 ${nf(st.wound_depth_mm)} mm` : "";
+      $("posNote").textContent = st.wound_found ? `파인 깊이 ${nf(st.wound_depth_mm)} mm` : "";
       $("guide").className = "guide " + (st.all_ok ? "ok" : "adj");
-      $("guide").textContent = st.all_ok ? (st.vertical_ok ? "좋아요. 촬영하세요." : `촬영할 수 있어요. 화살표 쪽(${dirText(st)})으로 조금 더 돌리면 최적이에요.`)
+      $("guide").textContent = st.all_ok ? "촬영할 수 있어요"
         : !st.distance_ok ? (st.distance_mm < lo ? "카메라를 조금 멀리 해 주세요." : "카메라를 조금 가까이 해 주세요.")
         : !st.position_ok ? st.wound_msg
-        : `렌즈가 보는 방향을 화살표 쪽(${dirText(st)})으로 돌려 주세요.`;
+        : "카메라를 상처와 수직이 되게 맞춰 주세요";
     }
-    if (!patient) { $("guide").className = "guide adj"; $("guide").textContent = "먼저 위에서 환자 ID 와 비밀번호를 확인해 주세요."; }
     $("shot").disabled = !st.all_ok || !patient;
     drawOverlay(st);
   } catch { $("cam").textContent = "촬영 앱에 연결 안 됨"; $("shot").disabled = true; }

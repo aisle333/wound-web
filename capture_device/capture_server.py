@@ -88,9 +88,11 @@ K3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
 K5 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
 
 # 실시간 표시가 프레임마다 흔들리지 않게 최근 값을 모아서 쓴다 (상태는 초당 5번 계산)
-HIST = {"d": deque(maxlen=4),          # 깊이 격자 최근 4장 (약 0.8초) → 칸마다 중앙값으로 잡음 줄이기
-        "depth": deque(maxlen=10),     # 파인 깊이 최근 10번 (약 2초) → 중앙값으로 표시
-        "dist": deque(maxlen=5), "tilt": deque(maxlen=5),
+HIST = {"frames": deque(maxlen=10),    # 깊이 영상 최근 10장 (1초) → 칸마다 평균
+        "shown": {},                   # 화면에 보여준 값 (작은 변화는 무시)
+        "d": deque(maxlen=4),          # 깊이 격자 최근 4장 → 칸마다 중앙값으로 잡음 줄이기
+        "depth": deque(maxlen=20),     # 파인 깊이 최근 20번 (2초) → 중앙값으로 표시
+        "dist": deque(maxlen=10), "tilt": deque(maxlen=10),
         "pos_ok": False}
 
 
@@ -146,12 +148,21 @@ def wound_status(depth_m, K, n, c, rms_m):
         msg = "상처가 안쪽 원보다 커요. 카메라를 조금 멀리 해 주세요."
     return {"wound_found": True, "position_ok": bool(in_circle and not edge), "wound_msg": msg,
             "wound_contour": contour, "wound_offset_px": [round(float(dx), 1), round(float(dy), 1)],
-            "wound_depth_mm": wound_depth(float(np.percentile(d[one], 95)))}
+            "wound_depth_mm": wound_depth(float(np.percentile(cv2.blur(d.astype(np.float32), (3, 3))[one], 95)))}
+
+
+def steady(key, v, band):
+    """작은 변화(band 미만)는 무시하고 전에 보여준 값을 그대로 쓴다 → 가만히 있으면 숫자가 안 바뀜."""
+    old = HIST["shown"].get(key)
+    if old is None or abs(v - old) >= band:
+        HIST["shown"][key] = v
+        return v
+    return old
 
 
 def wound_depth(v):
     HIST["depth"].append(v)
-    return round(float(np.median(HIST["depth"])), 1)
+    return round(steady("depth", float(np.median(HIST["depth"])), 0.5), 1)
 
 
 def plane_status(depth_m, K):
@@ -169,9 +180,9 @@ def plane_status(depth_m, K):
     n, c, inlier, rms = r
     lo, hi = CFG["distance_mm"]
     HIST["dist"].append(float(c[2] * 1000))
-    dist = float(np.median(HIST["dist"]))
+    dist = steady("dist", float(np.median(HIST["dist"])), 3.0)          # 3 mm 미만 변화는 무시
     HIST["tilt"].append(float(np.degrees(np.arccos(min(abs(n[2]), 1.0)))))
-    tilt = float(np.median(HIST["tilt"]))
+    tilt = steady("tilt", float(np.median(HIST["tilt"])), 0.5)          # 0.5° 미만 변화는 무시
     # 렌즈가 보는 방향을 돌려야 할 방향 (영상 기준: x 오른쪽 +, y 아래쪽 +)
     tx = float(np.degrees(np.arctan2(-n[0], -n[2]))) * (-1 if CFG["arrow_flip_x"] else 1)
     ty = float(np.degrees(np.arctan2(-n[1], -n[2]))) * (-1 if CFG["arrow_flip_y"] else 1)
@@ -199,8 +210,13 @@ class Camera:
         if rgb is not None:
             with self.lock:
                 self.rgb = rgb
-        if time.time() - self.last_status_t > 0.2:            # 1초에 5번 계산
+        if time.time() - self.last_status_t > 0.1:            # 1초에 10번 계산
             self.last_status_t = time.time()
+            # 깊이는 프레임마다 0.몇~몇 mm 씩 떨린다 → 최근 1초(10장)를 칸마다 평균해서 쓴다 (0 = 측정 안 됨은 빼고)
+            HIST["frames"].append(depth_m)
+            stack = np.stack(HIST["frames"])
+            cnt = (stack > 0).sum(axis=0)
+            depth_m = np.where(cnt > 0, stack.sum(axis=0) / np.maximum(cnt, 1), 0).astype(np.float32)
             st = plane_status(depth_m, K)
             st["camera"] = "가짜 영상" if self.fake else "연결됨"
             with self.lock:
@@ -235,7 +251,7 @@ class Camera:
                     rgb = np.asanyarray(c.get_data()).copy()
                     with self.lock:
                         self.rgb = rgb                         # 미리보기는 컬러만 (계산 없음)
-                    need_status = time.time() - self.last_status_t > 0.2
+                    need_status = time.time() - self.last_status_t > 0.1
                     if not (self.want or need_status):
                         continue
                     # 깊이를 컬러에 맞추는 계산은 무거워서 필요할 때만 한다
