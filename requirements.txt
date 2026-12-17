@@ -4,4 +4,5 @@ opencv-python
 pillow
 matplotlib
 cryptography
+pyserial
 # D435i camera PC only: pip install pyrealsense2

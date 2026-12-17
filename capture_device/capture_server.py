@@ -34,9 +34,11 @@ from datetime import datetime
 from urllib.parse import urlparse
 
 import cv2
+import cvio
 import numpy as np
 from flask import Flask, Response, abort, jsonify, request, send_from_directory
 
+from arduino_link import ArduinoLink
 from plane import fit_plane
 from tls import client_context
 
@@ -64,6 +66,8 @@ def load_cfg():
         "arrow_flip_x": cap.get("arrow_flip_x", False),
         "arrow_flip_y": cap.get("arrow_flip_y", False),
         "preview_fps": cap.get("preview_fps", 12),
+        "arduino": {"enabled": True, "port": "auto", "baud": 9600, "require_tof": False, "laser_max_s": 30,
+                    **cap.get("arduino", {})},
     }
 
 
@@ -74,10 +78,13 @@ CFG = load_cfg()
 
 
 def ring_pixels(step=4):
-    r_in, r_out = CFG["ring"][0] * H, CFG["ring"][1] * H
+    """피부 기준면을 찾을 점: 파란 원 안 전체 (안쪽 원 포함).
+    상처는 원의 일부라 RANSAC 에서 빠지고, 가장 넓은 면 = 피부(모형 윗면)가 잡힌다.
+    고리만 쓰면 작은 모형을 책상 위에 놓았을 때 고리가 책상에 걸려 거리·기울기·기준면이 틀어진다."""
+    r_out = CFG["ring"][1] * H
     v, u = np.mgrid[0:H:step, 0:W:step]
     r = np.hypot(u - W / 2, v - H / 2)
-    sel = (r >= r_in) & (r <= r_out)
+    sel = r <= r_out
     return u[sel], v[sel]
 
 
@@ -87,8 +94,11 @@ GV, GU = np.mgrid[0:H:STEP, 0:W:STEP]
 K3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
 K5 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
 NEAR_M = 0.025          # 기준 피부 = 카메라에서 가장 가까운 면 (그보다 2.5 cm 넘게 먼 책상·바닥은 기준에서 뺌)
-CAPTURE_FRAMES = 10     # 촬영할 때 평균 내는 장 수 (30 fps 에서 약 0.3초. 그동안 카메라를 움직이지 않는다)
-MAX_WOUND_MM = 40.0     # 피부면보다 4 cm 넘게 깊은 곳은 상처가 아니라 배경(책상 등)으로 본다 (몰드 깊이 4 cm 이하)
+# 상처 찾기 기준 (완화판): 기준 깊이 = 피부면 잡음 x 2, 단 0.8~2.0 mm 사이
+WOUND_MIN_MM, WOUND_MAX_THR_MM = 0.8, 2.0
+MIN_WOUND_CELLS = 8      # 이보다 작은 덩어리는 잡음
+RIM_BG_FRAC = 0.10       # 바깥 원 둘레의 10% 이상에 닿은 파인 영역만 책상·바닥(배경)으로 본다
+MAX_WOUND_MM = 50.0     # 피부면보다 5 cm 넘게 깊은 곳은 상처가 아니라 배경(책상 등)으로 본다 (측정할 모형 깊이 5 cm 이하)
 
 # 실시간 표시가 프레임마다 흔들리지 않게 최근 값을 모아서 쓴다 (상태는 초당 5번 계산)
 HIST = {"frames": deque(maxlen=10),    # 깊이 영상 최근 10장 (1초) → 칸마다 평균
@@ -99,9 +109,14 @@ HIST = {"frames": deque(maxlen=10),    # 깊이 영상 최근 10장 (1초) → �
         "pos_ok": False}
 
 
+def wound_threshold_mm(rms_m):
+    """상처로 보는 최소 깊이 [mm]. 피부면이 거칠게 잡혀도 2 mm 를 넘기지 않는다."""
+    return float(np.clip(2.0 * rms_m * 1000.0, WOUND_MIN_MM, WOUND_MAX_THR_MM))
+
+
 def wound_status(depth_m, K, n, c, rms_m):
     """피부면보다 파인 곳을 실시간으로 찾아 화면 안 위치를 판단한다 (깊이 기반).
-    기준 깊이 = max(1.0 mm, 3 x 피부면 잔차) — 측정 도구의 잡음 기준 1 mm 보다 작게 잡지 않는다."""
+    기준 깊이 = 2 x 피부면 잔차, 0.8~2.0 mm 사이 (wound_threshold_mm)."""
     fx, fy, ppx, ppy = K
     z = depth_m[GV, GU].astype(np.float64)
     valid = (z > 0.05) & (z < 2.0)
@@ -113,18 +128,31 @@ def wound_status(depth_m, K, n, c, rms_m):
             warnings.simplefilter("ignore", RuntimeWarning)       # 모든 장이 비어 있는 칸 경고 무시
             d = np.nanmedian(np.stack(HIST["d"]), axis=0)
     d = np.nan_to_num(d, nan=0.0)
-    thr = max(1.0, 3.0 * rms_m * 1000.0)
+    thr = wound_threshold_mm(rms_m)
     rr = np.hypot(GU + STEP / 2 - W / 2, GV + STEP / 2 - H / 2)
     m = ((d > thr) & (d < MAX_WOUND_MM) & (rr <= CFG["ring"][1] * H)).astype(np.uint8)   # 파란 원 안, 배경 제외
-    m = cv2.morphologyEx(cv2.morphologyEx(m, cv2.MORPH_OPEN, K3), cv2.MORPH_CLOSE, K5)
+    # 작은 점 지우기(열기)는 하지 않는다: 폭 1~2칸(약 5 mm)짜리 가는 홈까지 지워진다. 잡음은 최근 4장 중앙값과 최소 크기로 거른다
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, K5)
+    # 상처는 사방이 피부로 둘러싸여 있다: 파란 원 가장자리까지 이어진 파인 영역은 모형 밖 책상·바닥으로 보고 뺀다
+    nlab, lab = cv2.connectedComponents(m)
+    # 단, 긴 홈은 끝만 원에 살짝 닿는다 → 원 둘레의 일부(RIM_BG_FRAC 미만)에만 닿으면 상처로 남긴다
+    band = (rr >= CFG["ring"][1] * H - STEP) & (rr <= CFG["ring"][1] * H)
+    nband = max(int(band.sum()), 1)
+    for i in np.unique(lab[(m > 0) & band]):
+        if i > 0 and ((lab == i) & band).sum() / nband >= RIM_BG_FRAC:
+            m[lab == i] = 0
     nlab, lab, stats, cent = cv2.connectedComponentsWithStats(m)
+    # 잡음 덩어리 거르기: 덩어리의 깊은 쪽(90%)이 기준보다 0.5 mm 이상 더 깊어야 진짜 파인 곳으로 본다
+    for i in range(1, nlab):
+        if np.percentile(d[lab == i], 90) < thr + 0.5:
+            stats[i, cv2.CC_STAT_AREA] = 0
     gh, gw = m.shape
     cx0, cy0 = gw / 2, gh / 2
-    if nlab <= 1:
+    if nlab <= 1 or stats[1:, cv2.CC_STAT_AREA].max() == 0:
         HIST["pos_ok"] = False
         return {"wound_found": False, "position_ok": False, "wound_msg": "상처(파인 곳)를 찾지 못했어요. 상처가 화면에 보이게 해 주세요."}
     best = max(range(1, nlab), key=lambda i: stats[i, cv2.CC_STAT_AREA] / (1 + np.hypot(*(cent[i] - (cx0, cy0))) / gw * 4))
-    if stats[best, cv2.CC_STAT_AREA] < 15:                     # 15칸 = 약 240 픽셀보다 작으면 잡음으로 봄
+    if stats[best, cv2.CC_STAT_AREA] < MIN_WOUND_CELLS:        # 8칸 = 약 130 픽셀보다 작으면 잡음으로 봄
         HIST["pos_ok"] = False
         return {"wound_found": False, "position_ok": False, "wound_msg": "상처(파인 곳)를 찾지 못했어요. 상처가 화면에 보이게 해 주세요."}
     one = (lab == best)
@@ -133,13 +161,13 @@ def wound_status(depth_m, K, n, c, rms_m):
     yy, xx = np.nonzero(one)
     r_in = CFG["ring"][0] * H / STEP
     far = float(np.percentile(np.hypot(xx + 0.5 - cx0, yy + 0.5 - cy0), 98))   # 가장자리 잡음 몇 칸은 무시
-    in_circle = far <= r_in * (1.1 if HIST["pos_ok"] else 1.0)                 # 한 번 OK 면 경계에서 깜빡이지 않게 여유
+    in_circle = far <= r_in * (1.25 if HIST["pos_ok"] else 1.15)               # 원 선에 조금 걸쳐도 허용, 한 번 OK 면 더 여유
     HIST["pos_ok"] = bool(in_circle and not edge)
     dx, dy = (cent[best][0] - cx0) * STEP, (cent[best][1] - cy0) * STEP   # 화면 가운데에서 상처 중심까지 [픽셀]
     cnts, _ = cv2.findContours(one.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cnt = max(cnts, key=cv2.contourArea)
     poly = cv2.approxPolyDP(cnt, 1.0, True)[:, 0, :]
-    contour = [[float(px * STEP + STEP / 2), float(py * STEP + STEP / 2)] for px, py in poly[:60]]
+    contour = [[float(px * STEP), float(py * STEP)] for px, py in poly[:60]]   # 격자 점은 픽셀 (px*STEP, py*STEP) 에서 읽은 값
     if edge:
         msg = "상처가 화면 밖으로 잘렸어요."
     elif in_circle:
@@ -195,11 +223,30 @@ def plane_status(depth_m, K):
           "distance_ok": lo <= dist <= hi, "vertical_ok": tilt <= CFG["vertical_ok_deg"],
           "tilt_ok": tilt <= CFG["tilt_max_deg"]}
     st.update(wound_status(depth_m, K, n, c, rms))
-    st["all_ok"] = bool(st["distance_ok"] and st["tilt_ok"] and st["position_ok"])
+    # 상처 위치는 안내만 하고 촬영을 막지 않는다 (config.json 의 require_wound_position 을 true 로 바꾸면 다시 막음)
+    need_pos = bool(CFG.get("require_wound_position", False))
+    st["all_ok"] = bool(st["distance_ok"] and st["tilt_ok"] and (st["position_ok"] or not need_pos))
     return st
 
 
 # ---------------- 카메라 ----------------
+CAPTURE_FRAMES = 10     # 촬영 한 번에 평균 낼 깊이 장수 (30 fps 에서 약 0.3초). 미리보기(HIST["frames"])와 같은 장수
+
+
+def mean_depth(frames):
+    """깊이 여러 장을 칸마다 평균 (0 = 측정 안 됨은 빼고)."""
+    stack = np.stack(frames)
+    cnt = (stack > 0).sum(axis=0)
+    return np.where(cnt > 0, stack.sum(axis=0) / np.maximum(cnt, 1), 0).astype(np.float32)
+
+
+def depth_to_xyz(z, K):
+    """컬러에 맞춘 깊이 [m] -> (H,W,3) 좌표 [m]. 깊이가 없는 칸은 0."""
+    fx, fy, ppx, ppy = K
+    v, u = np.mgrid[0:z.shape[0], 0:z.shape[1]].astype(np.float32)
+    return np.dstack([(u - ppx) / fx * z, (v - ppy) / fy * z, z]).astype(np.float32)
+
+
 class Camera:
     def __init__(self, fake=False):
         self.fake = fake
@@ -207,7 +254,6 @@ class Camera:
         self.rgb = np.zeros((H, W, 3), np.uint8)
         self.status = {"found": False, "camera": "시작하는 중"}
         self.want = None                  # 촬영 요청 (threading.Event, 결과)
-        self.cap_buf = []                 # 촬영할 때 모으는 깊이 프레임
         self.last_status_t = 0
         threading.Thread(target=self._run_fake if fake else self._run_real, daemon=True).start()
 
@@ -219,9 +265,7 @@ class Camera:
             self.last_status_t = time.time()
             # 깊이는 프레임마다 0.몇~몇 mm 씩 떨린다 → 최근 1초(10장)를 칸마다 평균해서 쓴다 (0 = 측정 안 됨은 빼고)
             HIST["frames"].append(depth_m)
-            stack = np.stack(HIST["frames"])
-            cnt = (stack > 0).sum(axis=0)
-            depth_m = np.where(cnt > 0, stack.sum(axis=0) / np.maximum(cnt, 1), 0).astype(np.float32)
+            depth_m = mean_depth(HIST["frames"])
             st = plane_status(depth_m, K)
             st["camera"] = "가짜 영상" if self.fake else "연결됨"
             with self.lock:
@@ -247,7 +291,7 @@ class Camera:
                 cfg.enable_stream(rs.stream.color, W, H, rs.format.bgr8, 30)
                 prof = pipe.start(cfg)
                 scale = prof.get_device().first_depth_sensor().get_depth_scale()
-                align, pc = rs.align(rs.stream.color), rs.pointcloud()
+                align = rs.align(rs.stream.color)
                 while True:
                     fs = pipe.wait_for_frames()
                     c = fs.get_color_frame()
@@ -264,13 +308,18 @@ class Camera:
                     d, ca = fa.get_depth_frame(), fa.get_color_frame()
                     if not d or not ca:
                         continue
-                    if self.want:                              # 팀원 촬영 코드와 같은 방법으로 xyz 계산
-                        xyz = np.asanyarray(pc.calculate(d).get_vertices()).view(np.float32).reshape(H, W, 3).copy()
-                        self._collect(np.asanyarray(ca.get_data()).copy(), xyz)
+                    it = d.profile.as_video_stream_profile().intrinsics
+                    intr = (it.fx, it.fy, it.ppx, it.ppy)
+                    z = np.asanyarray(d.get_data()).astype(np.float32) * scale
+                    if self.want:                              # 한 장은 잡음이 커서 경계가 틀어진다 → 여러 장 평균
+                        shot_rgb, zs = np.asanyarray(ca.get_data()).copy(), [z]
+                        for _ in range(CAPTURE_FRAMES - 1):
+                            d2 = align.process(pipe.wait_for_frames()).get_depth_frame()
+                            if d2:
+                                zs.append(np.asanyarray(d2.get_data()).astype(np.float32) * scale)
+                        self._deliver(shot_rgb, depth_to_xyz(mean_depth(zs), intr))
                     if need_status:
-                        it = d.profile.as_video_stream_profile().intrinsics
-                        self._update(None, np.asanyarray(d.get_data()).astype(np.float32) * scale,
-                                     (it.fx, it.fy, it.ppx, it.ppy))
+                        self._update(None, z, intr)
             except Exception as e:                           # 케이블이 빠지면 2초 뒤 다시 연결
                 self.status = {"found": False, "camera": f"카메라 오류: {e}"}
                 try:
@@ -304,7 +353,7 @@ class Camera:
             rgb[r < 1] = (70, 70, 165)
             rgb = cv2.GaussianBlur(rgb, (0, 0), 1.5)
             if self.want:
-                self._collect(rgb, np.dstack([rx * z, ry * z, z]).astype(np.float32))
+                self._deliver(rgb, np.dstack([rx * z, ry * z, z]).astype(np.float32))
             self._update(rgb, z, (fx, fy, ppx, ppy))
             time.sleep(1 / 15)
 
@@ -312,23 +361,8 @@ class Camera:
         with self.lock:
             return self.rgb.copy(), dict(self.status)
 
-    def _collect(self, rgb, xyz):
-        """촬영: 한 장이 아니라 연속 CAPTURE_FRAMES 장의 깊이를 칸마다 평균해서 저장한다 (잡음 줄이기).
-        깊이가 없는 칸(z=0)은 평균에서 뺀다. 사진은 마지막 장."""
-        self.cap_buf.append(xyz)
-        if len(self.cap_buf) < CAPTURE_FRAMES:
-            return
-        st = np.stack(self.cap_buf)
-        self.cap_buf = []
-        ok = st[..., 2] > 0
-        cnt = ok.sum(axis=0)
-        avg = (st * ok[..., None]).sum(axis=0) / np.maximum(cnt, 1)[..., None]
-        avg[cnt == 0] = 0
-        self._deliver(rgb, avg.astype(np.float32))
-
     def capture(self, timeout=5):
         ev, box = threading.Event(), {}
-        self.cap_buf = []
         self.want = (ev, box)
         if not ev.wait(timeout):
             self.want = None
@@ -347,6 +381,18 @@ def view_rect():
 app = Flask(__name__, static_folder="static", static_url_path="/static")
 CAM = None
 ARGS = None
+LINK = None          # 아두이노 (물리 버튼, ToF 거리, 십자 레이저). 없으면 None
+
+
+def with_hardware(st):
+    """카메라 판단(st)에 아두이노 상태를 붙인다. 아두이노가 연결돼 있고 require_tof 면 ToF 거리도 맞아야 촬영 가능."""
+    st = dict(st)
+    hw = LINK.state() if LINK else {"connected": False}
+    st["hw"] = hw
+    if hw.get("connected") and CFG["arduino"].get("require_tof", True):
+        st["camera_ok"] = bool(st.get("all_ok"))
+        st["all_ok"] = bool(st.get("all_ok") and hw.get("tof_ok"))
+    return st
 
 
 def guide_overlay(img):
@@ -395,6 +441,7 @@ def server_for_phone():
 @app.get("/api/status")
 def api_status():
     _, st = CAM.frame()
+    st = with_hardware(st)
     st["config"] = {k: v for k, v in CFG.items() if k not in ("device_key", "server")}   # 기기 키는 폰에 보내지 않는다
     st["server_view"] = server_for_phone()
     return jsonify(st)
@@ -403,8 +450,11 @@ def api_status():
 @app.post("/api/capture")
 def api_capture():
     _, st = CAM.frame()
-    if not st.get("all_ok"):                         # 거리, 기울기, 상처 위치가 모두 맞을 때만 (폰 버튼도 잠김)
+    st = with_hardware(st)
+    if not st.get("all_ok"):                         # 거리, 기울기, 상처 위치(+ ToF 거리)가 모두 맞을 때만 (폰 버튼도 잠김)
         abort(409, "거리, 기울기, 상처 위치가 모두 기준 안일 때만 촬영할 수 있습니다")
+    if LINK:
+        LINK.laser_off_for_capture()                 # 십자 레이저가 사진에 찍히지 않게 끄고 0.2초 기다림
     try:
         rgb, xyz = CAM.capture()
     except RuntimeError as e:
@@ -412,7 +462,7 @@ def api_capture():
     name = "capture_" + datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     os.makedirs(ARGS.data, exist_ok=True)
     base = os.path.join(ARGS.data, name)
-    cv2.imwrite(base + "_rgb.png", rgb)
+    cvio.imwrite(base + "_rgb.png", rgb)
     np.save(base + "_xyz.npy", xyz)
     with open(base + "_status.json", "w", encoding="utf-8") as f:      # 찍은 순간의 거리, 기울기 기록
         json.dump(st, f, ensure_ascii=False)
@@ -426,7 +476,7 @@ def api_capture():
                                        {"rgb": (name + "_rgb.png", f1.read()), "xyz": (name + "_xyz.npy", f2.read())},
                                        ARGS.key, timeout=30)
         if res.get("ok"):
-            ai = {"points": res.get("points", []), "score": res.get("score"), "w_depth": res.get("w_depth"),
+            ai = {"points": res.get("points", []), "score": res.get("score"), "w_depth": res.get("w_depth"), "cue": res.get("cue"),
                   "snr": res.get("snr"), "error": None}
         else:
             ai["error"] = res.get("error", f"서버 오류 {code}")
@@ -434,6 +484,16 @@ def api_capture():
         ai["error"] = f"서버에 연결하지 못했습니다 ({e})"
     return jsonify({"base": name, "photo": f"/captures/{name}_rgb.png", "status": st,
                     "view": {"x": x, "y": y, "s": side}, "ai": ai})
+
+
+@app.post("/api/laser")
+def api_laser():
+    """폰의 [십자 레이저] 버튼. on=true 면 최대 laser_max_s 초 동안 켜 둔다 (거리가 맞을 때만 실제로 켜짐)."""
+    if not LINK or not LINK.state()["connected"]:
+        abort(409, "아두이노가 연결되어 있지 않습니다")
+    on = bool((request.get_json(silent=True) or {}).get("on"))
+    LINK.laser(on)
+    return jsonify({"ok": True, "laser_on": on})
 
 
 @app.get("/captures/<fn>")
@@ -482,6 +542,20 @@ def api_patient_check():
     return jsonify(res), (200 if res.get("ok") else code)
 
 
+@app.post("/api/symptom-alert")
+def api_symptom_alert():
+    """촬영 전 체크에서 '바로 병원' 문항을 골랐을 때: 촬영하지 않고 병원 서버에 알림만 보낸다."""
+    b = request.get_json(force=True)
+    sym = b.get("symptoms") or {}
+    sym = {k: [str(i)[:32] for i in (sym.get(k) or [])][:20] for k in ("watch", "urgent")}
+    try:
+        code, res = post_multipart(f"{ARGS.server}/api/device/symptom-alert",
+                                   {"token": b.get("token", ""), "symptoms": json.dumps(sym)}, {}, ARGS.key, timeout=15)
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"서버에 연결하지 못했습니다 ({e})"}), 502
+    return jsonify(res), (200 if res.get("ok") else code)
+
+
 @app.post("/api/send")
 def api_send():
     """찍은 사진 데이터 + 폰에서 그린 상처 경계를 병원 서버로 보낸다. 측정은 서버가 한다."""
@@ -500,13 +574,16 @@ def api_send():
         abort(404, "촬영 파일이 없습니다")
     mask = np.zeros((H, W), np.uint8)
     cv2.fillPoly(mask, [np.round(np.array(pts, np.float64)).astype(np.int32).reshape(-1, 1, 2)], 255)
-    cv2.imwrite(base + "_mask.png", mask)
+    cvio.imwrite(base + "_mask.png", mask)
     try:                                            # 경계를 자동 그대로 / 자동 후 수정 / 직접 그림 중 무엇으로 했는지 기록
         with open(base + "_status.json", encoding="utf-8") as f:
             st = json.load(f)
     except (OSError, ValueError):
         st = {}
     st["boundary_source"] = source
+    sym = b.get("symptoms")                           # 촬영 전 체크 문항 답 → 병원 서버가 측정 기록에 붙인다
+    if isinstance(sym, dict):
+        st["symptoms"] = {k: [str(i)[:32] for i in (sym.get(k) or [])][:20] for k in ("watch", "urgent")}
     with open(base + "_status.json", "w", encoding="utf-8") as f:
         json.dump(st, f, ensure_ascii=False)
 
@@ -534,6 +611,10 @@ if __name__ == "__main__":
     ap.add_argument("--https", action="store_true", help="폰 ↔ 기기 통신 암호화 (certs/ 의 인증서)")
     ap.add_argument("--server-cert", default=None, help="https 병원 서버의 인증서 파일 (기본: certs/server.crt, 없으면 같은 PC의 ../hospital_server/certs/wound.crt)")
     ap.add_argument("--port", type=int, default=5001)
+    ap.add_argument("--arduino-port", default=None, help="아두이노 COM 포트 (기본: config.json arduino.port, auto = 자동 찾기)")
+    ap.add_argument("--no-arduino", action="store_true", help="아두이노(버튼·ToF·레이저) 없이 실행")
+    ap.add_argument("--exit-on-long", action="store_true",
+                    help="아두이노 버튼을 길게 누르면 촬영 앱을 끈다 (launcher.py 가 켤 때 붙임 → 병원 서버도 같이 꺼짐)")
     ARGS = ap.parse_args()
     ARGS.data = os.path.abspath(ARGS.data)
     if not ARGS.server_cert:                        # 병원 서버 인증서: 기기에 복사해 둔 것 → 없으면 같은 PC 의 서버 폴더(시연용)
@@ -544,6 +625,24 @@ if __name__ == "__main__":
                 break
     ARGS.server = ARGS.server.rstrip("/")
     CAM = Camera(fake=ARGS.fake)
+    ac = CFG["arduino"]
+    if ac.get("enabled", True) and not ARGS.no_arduino:
+        LINK = ArduinoLink(ARGS.arduino_port or ac.get("port", "auto"), int(ac.get("baud", 9600)),
+                           tuple(CFG["distance_mm"]), float(ac.get("laser_max_s", 30)),
+                           laser_needs_tof=bool(ac.get("require_tof", False)))
+        if ARGS.exit_on_long:
+            def _watch_long():
+                start = LINK.state()["long_seq"]
+                while True:
+                    time.sleep(0.2)
+                    if LINK.state()["long_seq"] > start:
+                        print("버튼을 길게 눌렀습니다: 촬영 앱을 끕니다")
+                        try:
+                            LINK.laser(False)
+                            time.sleep(0.3)
+                        finally:
+                            os._exit(0)
+            threading.Thread(target=_watch_long, daemon=True).start()
     print(f"병원 서버: {ARGS.server}")
     ctx = None
     if ARGS.https:

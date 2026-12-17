@@ -51,8 +51,8 @@
   <div class="space" id="delSp" hidden></div>
   <div class="card" style="padding:0; overflow-x:auto">
     <table id="list">
-      <thead><tr><th>환자 ID</th><th>상처 부위</th><th>최근 측정</th><th>새 결과</th></tr></thead>
-      <tbody id="rows"><tr><td colspan="4" class="sub">불러오는 중…</td></tr></tbody>
+      <thead><tr><th>환자 ID</th><th>상처 부위</th><th>최근 측정</th><th>면적 감소율</th><th>새 결과</th></tr></thead>
+      <tbody id="rows"><tr><td colspan="5" class="sub">불러오는 중…</td></tr></tbody>
     </table>
   </div>
   <p class="notice" id="notice"></p>
@@ -67,11 +67,13 @@ const tb = $("rows");
 let ps = [];
 async function load() {
 ps = await getJSON("/api/patients");
+ps.sort((x, y) => (y.alerts_open || 0) - (x.alerts_open || 0));   // 내원 안내가 나간 환자를 맨 위로
 tb.innerHTML = ps.length ? ps.map((p) => `<tr class="click" data-id="${esc(p.id)}">
     <td><b>${esc(p.id)}</b></td>
     <td>${esc(p.site)}</td><td>${p.last ? fmtDate(p.last) : "-"}</td>
-    <td>${p.unacknowledged ? `<b class="newtxt">${p.unacknowledged}건</b>` : '<span class="sub">-</span>'}</td>
-  </tr>`).join("") : `<tr><td colspan="4" class="sub">등록된 환자가 없습니다.</td></tr>`;
+    <td>${p.latest_par == null ? '<span class="sub">-</span>' : `${p.latest_par}%`}</td>
+    <td>${p.alerts_open ? `<b style="color:#b42318">내원 안내 ${p.alerts_open}건</b><br>` : ""}${p.unacknowledged ? `<b class="newtxt">${p.unacknowledged}건</b>` : (p.alerts_open ? "" : '<span class="sub">-</span>')}</td>
+  </tr>`).join("") : `<tr><td colspan="5" class="sub">등록된 환자가 없습니다.</td></tr>`;
 tb.querySelectorAll("tr.click").forEach((tr) => tr.onclick = () => location.href = "/clinician/" + tr.dataset.id);
 }
 await load();

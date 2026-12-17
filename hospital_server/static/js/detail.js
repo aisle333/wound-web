@@ -5,7 +5,13 @@ import { drawDepth, loadMeta, autoVmax } from "/static/js/depthview.js";
 const pid = decodeURIComponent(location.pathname.split("/").pop());
 const $ = (id) => document.getElementById(id);
 const [cfg, data] = await Promise.all([getJSON("/api/config"), getJSON("/api/patients/" + encodeURIComponent(pid))]);
-const P = data.patient, M = data.measurements;
+const P = data.patient, M = data.measurements, HL = data.healing, AL = data.alerts || [];
+const SC = cfg.symptom_check || {};
+const symText = Object.fromEntries([...(SC.watch || []), ...(SC.urgent || [])].map((q) => [q.id, q.text]));
+const symHTML = (s) => !s ? '<span class="sub">기록 없음</span>'
+  : (!s.watch?.length && !s.urgent?.length) ? "해당 없음"
+  : [...(s.urgent || []).map((i) => `<span class="symtag bad">${esc(symText[i] || i)}</span>`),
+     ...(s.watch || []).map((i) => `<span class="symtag">${esc(symText[i] || i)}</span>`)].join("");
 const TOL = cfg.depth_tol_mm ?? 1.0;
 const Q = cfg.quality || {};
 
@@ -29,7 +35,42 @@ function charts() {
   const first = val(M[0], "area_cm2");
   lineChart($("cArea"), M, M.map((m) => val(m, "area_cm2")), "#1f6feb", "면적", select);
   lineChart($("cDepth"), M, M.map((m) => val(m, "max_depth_mm")), "#d9822b", "최대 깊이", select, { err: TOL });
-  lineChart($("cPar"), M, M.map((m) => pct(val(m, "area_cm2"), first)), "#7a5af8", "첫 측정 대비 면적", select, { zeroLine: true });
+  lineChart($("cPar"), M, M.map((m) => m.par ?? null), "#7a5af8", "면적 감소율", select,
+            { zeroLine: true, unit: "%", ref: HL ? { y: HL.ref_par, label: `참고 ${HL.ref_par}% (4주)` } : null });
+}
+
+// ---------- 면적 감소율 (핵심 지표) ----------
+function parCard() {
+  if (!HL || M.length < 2) {
+    $("parKpi").innerHTML = '<div class="sub">측정이 두 번 이상 쌓이면 첫 측정 대비 면적 감소율을 보여 줍니다.</div>';
+    return;
+  }
+  const kpi = (label, v, sub) => `<div class="kpi"><div class="label">${label}</div><div class="value">${v}</div>${sub ? `<div class="delta sub">${sub}</div>` : ""}</div>`;
+  const p = (v) => v == null ? "-" : `${nf(v, 1)}<small>%</small>`;
+  const w4 = HL.week4;
+  const today = new Date().toISOString().slice(0, 10);
+  $("parKpi").innerHTML =
+    kpi("최근 면적 감소율", p(HL.latest_par), `첫 측정 ${shortDate(HL.baseline_time)} 이후 ${HL.latest_days}일 · 첫 면적 ${nf(HL.baseline_area_cm2)} cm²`) +
+    kpi("4주 시점 감소율", w4 ? p(w4.par) : "-",
+        w4 ? `${w4.days}일째 측정` : (today < HL.week4_date ? `4주 시점 ${HL.week4_date} 전후 측정 필요` : "21~35일 사이 측정 없음")) +
+    kpi("참고 기준", `${HL.ref_par}<small>%</small>`, "4주에 이만큼 줄었는지");
+  $("parNote").textContent = "감소율 = (첫 측정 면적 − 이번 면적) ÷ 첫 측정 면적. 음수는 면적이 늘었다는 뜻입니다. " +
+    "참고: 당뇨발 궤양 연구에서 4주에 면적이 50% 이상 줄지 않은 경우 12주 안에 아무는 비율이 낮아 치료 계획 재검토의 참고로 쓰입니다. 판단은 의료진이 합니다.";
+}
+
+// ---------- 바로 병원 내원 안내 기록 ----------
+function alertCard() {
+  if (!AL.length) return;
+  $("alertCard").classList.remove("hide"); $("alertSp").classList.remove("hide");
+  $("alertList").innerHTML = AL.map((a, i) => ({ a, i })).reverse().map(({ a, i }) => `<div style="padding:8px 0;border-top:1px solid var(--line)">
+      <b>${fmtDate(a.time, true)}</b> ${symHTML(a.symptoms)}
+      <div class="row" style="margin-top:4px">${a.acknowledged ? `<span class="sub">확인 ${fmtDate(a.acknowledged, true)}</span>`
+        : `<button class="primary" data-ack="${i}">확인</button>`}</div></div>`).join("");
+  $("alertList").querySelectorAll("button[data-ack]").forEach((b) => b.onclick = async () => {
+    const i = +b.dataset.ack;
+    const r = await fetch(`/api/patients/${encodeURIComponent(pid)}/alerts/${i}/ack`, { method: "POST" });
+    if (r.ok) { AL[i].acknowledged = new Date().toISOString(); alertCard(); }
+  });
 }
 
 // ---------- 측정 하나 보기 ----------
@@ -68,6 +109,7 @@ function select(i) {
     (i > 0 ? `<dt>첫 측정 대비</dt><dd>면적 ${areaChange(m, first)}<br>최대 깊이 ${dc(first)}</dd>` : "") +
     `<dt>평균 깊이</dt><dd>${nf(val(m, "mean_depth_mm"))} mm</dd>` +
     `<dt>(참고) 부피</dt><dd>${nf(val(m, "volume_ml"))} mL</dd>`;
+  $("selSym").innerHTML = symHTML(m.symptoms);
 
   const r = m.reliability || {};
   const mark = (ok) => ok === false ? ' <span class="badtxt">기준 밖</span>' : "";
@@ -121,7 +163,7 @@ $("ackBtn").onclick = async () => {
 function timeline() {
   $("timeline").innerHTML = M.map((m, i) => `<button data-i="${i}" class="${i === cur ? "on" : ""}">
     <span class="d">${shortDate(m.time)}</span>
-    <span class="s">${m.status?.acknowledged ? "확인함" : "새 결과"}${m.status?.opinion ? " · 소견" : ""}${m.passed ? "" : " · 경고"}</span></button>`).join("");
+    <span class="s">${m.status?.acknowledged ? "확인함" : "새 결과"}${m.status?.opinion ? " · 소견" : ""}${m.passed ? "" : " · 경고"}${m.symptoms?.watch?.length ? " · 체크 " + m.symptoms.watch.length : ""}</span></button>`).join("");
   $("timeline").querySelectorAll("button").forEach((b) => b.onclick = () => select(+b.dataset.i));
 }
 
@@ -161,6 +203,8 @@ function compare() {
   draw();
 }
 
+parCard();
+alertCard();
 if (M.length) {
   charts();
   select(M.length - 1);

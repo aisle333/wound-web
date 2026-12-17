@@ -57,8 +57,23 @@ export function changeHTML(c) {
   return `<span class="chg ${c.cls}">${c.sym} ${c.text}</span>${c.note ? ` <span class="sub">${c.note}</span>` : ""}`;
 }
 
-// 추이 그래프 (Chart.js 전역 사용). opts.zeroLine: 0 기준선, opts.err: 점마다 ± 오차 막대
+// 추이 그래프 (Chart.js 전역 사용). opts.zeroLine: 0 기준선, opts.err: 점마다 ± 오차 막대,
+// opts.ref: {y, label} 가로 참고선, opts.unit: 값 뒤 단위
 export function lineChart(canvas, ms, ys, color, label, onPick, opts = {}) {
+  const refPlugin = {
+    id: "ref",
+    afterDatasetsDraw(chart) {
+      if (!opts.ref) return;
+      const { ctx, chartArea: a, scales: { y } } = chart;
+      const py = y.getPixelForValue(opts.ref.y);
+      if (py < a.top || py > a.bottom) return;
+      ctx.save(); ctx.strokeStyle = "#b42318"; ctx.setLineDash([5, 4]); ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(a.left, py); ctx.lineTo(a.right, py); ctx.stroke();
+      ctx.setLineDash([]); ctx.fillStyle = "#b42318"; ctx.font = "11px sans-serif";
+      ctx.fillText(opts.ref.label || "", a.left + 4, py - 4);
+      ctx.restore();
+    },
+  };
   const errPlugin = {
     id: "err",
     afterDatasetsDraw(chart) {
@@ -86,22 +101,33 @@ export function lineChart(canvas, ms, ys, color, label, onPick, opts = {}) {
       maintainAspectRatio: false,
       plugins: { legend: { display: false },
         tooltip: { callbacks: { title: (it) => fmtDate(ms[it[0].dataIndex].time, true),
-                                label: (it) => `${label} ${nf(it.parsed.y)}${opts.err ? ` (±${opts.err})` : ""}` } } },
-      scales: { y: { beginAtZero: !z, suggestedMax: opts.err ? Math.max(...ys.filter((v) => v != null)) + opts.err : undefined,
+                                label: (it) => `${label} ${nf(it.parsed.y)}${opts.unit || ""}${opts.err ? ` (±${opts.err})` : ""}` } } },
+      scales: { y: { beginAtZero: !z, suggestedMax: opts.ref ? Math.max(opts.ref.y + 10, ...ys.filter((v) => v != null)) : opts.err ? Math.max(...ys.filter((v) => v != null)) + opts.err : undefined,
                      grid: { color: z ? (c) => (c.tick.value === 0 ? "#8a96a3" : "#eef1f4") : "#eef1f4" } },
                 x: { grid: { display: false } } },
       onClick: (_, els) => { if (els.length && onPick) onPick(els[0].index); },
     },
-    plugins: [errPlugin],
+    plugins: [errPlugin, refPlugin],
   });
+}
+
+// 단면 그래프 깊이 축: 측정할 모형 깊이는 5 cm(50 mm) 이하.
+// 축 끝 = 단면 최대 깊이의 1.1배를 넘는 가장 작은 눈금(5·10·20·30·40·50 mm), 50 mm 를 넘지 않음.
+export const SECTION_MAX_MM = 50;
+const SECTION_STEPS = [5, 10, 20, 30, 40, 50];
+export function sectionScale(lines) {
+  const m = Math.max(0, ...lines.flatMap((l) => l.d.filter((v) => Number.isFinite(v))));
+  const top = SECTION_STEPS.find((s) => s >= m * 1.1) ?? SECTION_MAX_MM;
+  return { top, step: top <= 5 ? 1 : top <= 10 ? 2 : top <= 20 ? 5 : 10 };
 }
 
 // 가로/세로 단면 그래프. lines: [{label, x[], d[], color, dash}]
 export function sectionChart(canvas, lines, axisLabel) {
+  const { top, step } = sectionScale(lines);
   return new Chart(canvas, {
     type: "line",
     data: { datasets: lines.map((l) => ({
-      label: l.label, data: l.x.map((x, i) => ({ x, y: l.d[i] })), borderColor: l.color,
+      label: l.label, data: l.x.map((x, i) => ({ x, y: Math.min(Math.max(l.d[i], 0), SECTION_MAX_MM) })), borderColor: l.color,
       backgroundColor: l.color + (l.dash ? "18" : "40"), borderDash: l.dash ? [6, 4] : [],
       borderWidth: l.dash ? 1.8 : 2.4, pointRadius: 0, fill: "origin", tension: 0.2 })) },
     options: {
@@ -111,7 +137,9 @@ export function sectionChart(canvas, lines, axisLabel) {
         tooltip: { callbacks: { title: (it) => `${axisLabel} ${it[0].parsed.x} mm`, label: (it) => `${it.dataset.label}: ${nf(it.parsed.y, 1)} mm` } } },
       scales: {
         x: { type: "linear", title: { display: true, text: `${axisLabel} (mm)` }, grid: { color: "#eef1f4" } },
-        y: { reverse: true, title: { display: true, text: "깊이 (mm) ↓" }, grid: { color: (c) => (c.tick.value === 0 ? "#8a96a3" : "#eef1f4") } },
+        y: { reverse: true, min: 0, max: top, ticks: { stepSize: step },
+             title: { display: true, text: "깊이 (mm) ↓" },
+             grid: { color: (c) => (c.tick.value === 0 ? "#8a96a3" : "#eef1f4") } },
       },
     },
   });

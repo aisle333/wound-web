@@ -11,6 +11,7 @@ import shutil
 from datetime import datetime, timedelta
 
 import cv2
+import cvio
 import numpy as np
 from werkzeug.security import generate_password_hash
 
@@ -104,6 +105,12 @@ def main():
             d = os.path.join(STORE, sub, pid)
             if os.path.isdir(d):
                 shutil.rmtree(d)
+    # '바로 병원 내원' 안내 기록은 모든 환자(직접 등록한 환자 포함)에서 지운다. 측정 기록은 그대로 둔다
+    alerts = os.path.join(STORE, "alerts")
+    if os.path.isdir(alerts):
+        n = len([f for f in os.listdir(alerts) if f.endswith(".json")])
+        shutil.rmtree(alerts)
+        print(f"내원 안내 기록 {n}건을 지웠어요.")
     os.makedirs(STORE, exist_ok=True)
     ps = []
     for pid, site, diag, first, sessions in PATIENTS:
@@ -121,8 +128,8 @@ def main():
             if pid == "DF-002" and i == len(sessions) - 1:              # 품질 경고 예시
                 m["filled_ratio"] = 0.24
                 warnings.append("마스크 내 깊이 결측 24% (보간값 비중 큼)")
-            cv2.imwrite(os.path.join(d, "rgb.png"), rgb)
-            cv2.imwrite(os.path.join(d, "mask.png"), mask.astype(np.uint8) * 255)
+            cvio.imwrite(os.path.join(d, "rgb.png"), rgb)
+            cvio.imwrite(os.path.join(d, "mask.png"), mask.astype(np.uint8) * 255)
             np.save(os.path.join(d, "depth_mm.npy"), depth)
             rec = dict(patient_id=pid, name=name, capture_base=f"data/capture_{name}",
                        metrics=m, warnings=warnings,

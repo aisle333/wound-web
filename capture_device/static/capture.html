@@ -32,6 +32,16 @@
   .guide2 { font-size: 14px; margin-bottom: 8px; padding: 8px 10px; border-radius: 8px; background: var(--accent-bg); }
   .guide2.warn { background: #fff4e0; }
   .linkbtn { display: block; box-sizing: border-box; text-align: center; text-decoration: none; }
+  .symq { list-style: none; padding: 0; margin: 8px 0 0; border: 1px solid var(--line); border-radius: 8px; }
+  .symq li { border-top: 1px solid var(--line); }
+  .symq li:first-child { border-top: 0; }
+  .symq label { display: flex; gap: 12px; align-items: center; padding: 13px 12px; font-size: 16px; cursor: pointer; }
+  .symq input { width: 22px; height: 22px; flex: none; }
+  .symq.urgent { border-color: #f3b8b2; background: #fffafa; }
+  .symh { font-size: 15px; font-weight: 700; margin: 16px 0 0; }
+  .urgentbox { background: var(--bad-bg, #fdecea); border: 2px solid #e5484d; border-radius: 10px; padding: 18px 16px; }
+  .urgentbox h2 { color: #b42318; font-size: 22px; margin: 0 0 10px; }
+  .urgentbox p { font-size: 17px; line-height: 1.6; margin: 0; }
   .login { max-width: 380px; margin: 6vh auto 0; }
   .login h1 { margin-bottom: 2px; }
   .login label { display: block; font-size: 13px; color: var(--sub); margin: 14px 0 4px; }
@@ -60,6 +70,24 @@
   </div>
 
   <!-- 맞추기 -->
+  <div class="card hide" id="stepCheck">
+    <h2>촬영 전에 확인해 주세요</h2>
+    <div class="sub">요즘 상처에 해당하는 것을 모두 골라 주세요. 없으면 바로 [다음]을 누르세요.</div>
+    <ul class="symq" id="symWatch"></ul>
+    <div class="symh">아래 증상이 있나요?</div>
+    <ul class="symq urgent" id="symUrgent"></ul>
+    <button class="primary big" id="symNext">다음</button>
+  </div>
+
+  <div class="card hide" id="stepUrgent">
+    <div class="urgentbox">
+      <h2 id="urgTitle">지금은 촬영하지 말고 바로 병원에 가세요</h2>
+      <p id="urgBody"></p>
+    </div>
+    <div class="sub" id="urgSent" style="margin-top:10px"></div>
+    <button class="big" id="symBack" style="width:100%">잘못 골랐어요 (다시 확인하기)</button>
+  </div>
+
   <div class="card hide" id="stepLive">
     <h2>카메라 맞추기</h2>
     <div class="live"><img id="live" src="/stream" alt="실시간 영상"><canvas id="arrow" width="640" height="480"></canvas></div>
@@ -70,7 +98,9 @@
       <li id="ckPos"><span class="mark">·</span><span class="name">상처 위치</span><span class="val" id="pos">-</span><span class="note" id="posNote"></span></li>
     </ul>
     <div class="guide" id="guide"></div>
+    <button id="laser" class="hide" style="width:100%;margin-top:8px">십자 레이저 켜기</button>
     <button class="primary big" id="shot" disabled>촬영</button>
+    <div class="guide2 hide" id="hwNote" style="margin-top:6px">기기 버튼을 짧게 누르면 촬영돼요. (길게 누르면 기기가 꺼져요)</div>
   </div>
 
   <!-- 경계 그리기 -->
@@ -104,12 +134,41 @@ $("pid").onchange = () => { $("pid").value = $("pid").value.trim().toUpperCase()
 
 // 환자 확인: 처음에 한 번만 (환자 홈의 [상처 찍기]로 오면 표로 바로 확인). 보낼 때는 서버가 준 촬영용 표를 쓴다
 let patient = null;
-function setPatient(p) {          // 로그인 전: 로그인 칸만 / 로그인 후: 촬영 화면만
+let symCfg = null, symptoms = null;          // 촬영 전 체크 문항 (병원 서버 config 의 symptom_check) 과 답
+function setPatient(p, sc) {      // 로그인 전: 로그인 칸만 / 로그인 후: 체크 문항 → 촬영 화면
   patient = p;
+  if (sc !== undefined) symCfg = sc;
   $("who").classList.toggle("hide", !!p);
   $("whoBar").classList.toggle("hide", !p);
-  if (p) show("stepLive"); else ["stepLive", "stepDraw", "stepDone"].forEach((s) => $(s).classList.add("hide"));
+  if (p) startCheck(); else STEPS.forEach((s) => $(s).classList.add("hide"));
 }
+
+// ---------- 촬영 전 체크 문항 ----------
+function startCheck() {
+  symptoms = null;
+  if (!symCfg || !(symCfg.watch?.length || symCfg.urgent?.length)) { show("stepLive"); return; }   // 문항이 없으면 바로 촬영
+  const item = (q, grp) => `<li><label><input type="checkbox" data-g="${grp}" value="${esc(q.id)}">${esc(q.text)}</label></li>`;
+  $("symWatch").innerHTML = (symCfg.watch || []).map((q) => item(q, "watch")).join("");
+  $("symUrgent").innerHTML = (symCfg.urgent || []).map((q) => item(q, "urgent")).join("");
+  show("stepCheck");
+}
+$("symNext").onclick = async () => {
+  const pick = (g) => [...document.querySelectorAll(`#stepCheck input[data-g="${g}"]:checked`)].map((el) => el.value);
+  symptoms = { watch: pick("watch"), urgent: pick("urgent") };
+  if (!symptoms.urgent.length) { show("stepLive"); return; }
+  // 심한 감염 증상: 촬영 화면 대신 바로 병원 안내, 의료진에게 알림
+  $("urgTitle").textContent = symCfg.urgent_title || "지금은 촬영하지 말고 바로 병원에 가세요";
+  $("urgBody").textContent = symCfg.urgent_body || "";
+  $("urgSent").textContent = "담당 의료진에게 알리는 중…";
+  show("stepUrgent");
+  try {
+    const r = await fetch("/api/symptom-alert", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: patient.token, symptoms }) });
+    const res = r.headers.get("content-type")?.includes("json") ? await r.json() : { ok: false };
+    $("urgSent").textContent = res.ok ? "담당 의료진에게 알림을 보냈어요." : "의료진에게 알림을 보내지 못했어요. 병원에 직접 연락해 주세요.";
+  } catch { $("urgSent").textContent = "의료진에게 알림을 보내지 못했어요. 병원에 직접 연락해 주세요."; }
+};
+$("symBack").onclick = () => startCheck();
 $("whoForm").onsubmit = async (e) => {
   e.preventDefault();
   const id = $("pid").value.trim().toUpperCase(), pw = $("ppw").value;
@@ -123,7 +182,7 @@ $("whoForm").onsubmit = async (e) => {
     res = r.headers.get("content-type")?.includes("json") ? await r.json() : { ok: false, error: await r.text() };
   } catch (e) { res = { ok: false, error: e.message }; }
   $("whoOk").disabled = false; $("whoOk").textContent = "확인";
-  if (res.ok) { setPatient({ id: res.patient, token: res.token }); $("ppw").value = ""; }
+  if (res.ok) { setPatient({ id: res.patient, token: res.token }, res.symptom_check || null); $("ppw").value = ""; }
   else { $("whoMsg").textContent = res.error || "확인 실패"; $("whoMsg").style.display = ""; }
 };
 $("whoChange").onclick = (e) => { e.preventDefault(); setPatient(null); $("ppw").focus(); };
@@ -136,7 +195,7 @@ $("whoChange").onclick = (e) => { e.preventDefault(); setPatient(null); $("ppw")
     $("who").classList.add("hide");
     fetch("/api/patient-check", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: t }) })
       .then((r) => r.json()).then((res) => {
-        if (res.ok) setPatient({ id: res.patient, token: res.token });
+        if (res.ok) setPatient({ id: res.patient, token: res.token }, res.symptom_check || null);
         else { $("who").classList.remove("hide"); }
       }).catch(() => $("who").classList.remove("hide"));
   }
@@ -157,6 +216,34 @@ function drawOverlay(st) {
 }
 
 function setCheck(id, state) { $(id).className = state; $(id).querySelector(".mark").textContent = state === "ok" ? "✓" : state === "no" ? "!" : "·"; }
+
+// ---------- 아두이노: 물리 버튼, ToF 거리, 십자 레이저 ----------
+let btnSeq = null, blkSeq = null;
+function hardware(st) {
+  const hw = st.hw || {};
+  const on = !!hw.connected;
+  ["laser", "hwNote"].forEach((k) => $(k).classList.toggle("hide", !on));
+  if (!on) { btnSeq = blkSeq = null; return; }
+  $("laser").textContent = hw.laser_on ? "십자 레이저 끄기" : "십자 레이저 켜기";
+  // 물리 버튼: 아두이노가 CAPTURE 를 보내면 화면의 [촬영] 을 누른 것과 같다
+  const live = !$("stepLive").classList.contains("hide");
+  if (btnSeq !== null && hw.button_seq > btnSeq && live) {
+    if (!patient) alert("환자 ID 와 비밀번호를 먼저 확인해 주세요.");
+    else if (st.all_ok) $("shot").click();
+    else { $("guide").className = "guide adj"; $("guide").textContent = "아직 찍을 수 없어요. 안내에 맞춰 조정한 뒤 다시 눌러 주세요."; }
+  }
+  if (blkSeq !== null && hw.blocked_seq > blkSeq && live) {
+    $("guide").className = "guide adj"; $("guide").textContent = "거리가 맞지 않아 촬영이 막혔어요 (기기 LED). 30~50 cm 로 맞춰 주세요.";
+  }
+  btnSeq = hw.button_seq; blkSeq = hw.blocked_seq;
+}
+$("laser").onclick = async () => {
+  const on = !(last?.hw?.laser_on);
+  try {
+    const r = await fetch("/api/laser", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on }) });
+    if (!r.ok) throw new Error(await r.text());
+  } catch (e) { alert("레이저를 조작하지 못했습니다: " + e.message); }
+};
 
 async function poll() {
   try {
@@ -185,8 +272,10 @@ async function poll() {
       $("guide").textContent = st.all_ok ? "촬영할 수 있어요"
         : !st.distance_ok ? (st.distance_mm < lo ? "카메라를 조금 멀리 해 주세요." : "카메라를 조금 가까이 해 주세요.")
         : !st.position_ok ? st.wound_msg
+        : st.camera_ok && !st.hw?.tof_ok ? "기기 거리 센서가 30~50 cm 가 아니에요. 거리를 다시 맞춰 주세요."
         : "카메라를 상처와 수직이 되게 맞춰 주세요";
     }
+    hardware(st);
     $("shot").disabled = !st.all_ok || !patient;
     drawOverlay(st);
   } catch { $("cam").textContent = "촬영 앱에 연결 안 됨"; $("shot").disabled = true; }
@@ -197,7 +286,8 @@ poll();
 // ---------- 2. 촬영, 경계 확인 (AI 제안 → 사용자가 고침) ----------
 let shot = null, pts = [], aiPts = [], img = null, view = { x: 0, y: 0, s: 480 };   // pts 는 원본 사진(640x480) 좌표
 let source = "manual", sel = -1, drag = -1, drawMode = false;
-const show = (id) => ["stepLive", "stepDraw", "stepDone"].forEach((s) => $(s).classList.toggle("hide", s !== id));
+const STEPS = ["stepCheck", "stepUrgent", "stepLive", "stepDraw", "stepDone"];
+const show = (id) => STEPS.forEach((s) => $(s).classList.toggle("hide", s !== id));
 const toCv = ([x, y]) => [(x - view.x) * 640 / view.s, (y - view.y) * 640 / view.s];
 const toImg = ([x, y]) => [view.x + x * view.s / 640, view.y + y * view.s / 640];
 
@@ -271,7 +361,7 @@ $("resetAi").onclick = () => { pts = aiPts.map((q) => [...q]); sel = -1; drawMod
 $("clear").onclick = () => { pts = []; sel = -1; drawMode = true; setSource("manual");
   $("drawGuide").className = "guide2 hide"; redraw(); };
 $("retake").onclick = () => show("stepLive");
-$("again").onclick = () => show("stepLive");
+$("again").onclick = () => startCheck();              // 새로 측정할 때도 체크 문항부터
 
 $("shot").onclick = async () => {
   if (!patient) { alert("환자 ID 와 비밀번호를 먼저 확인해 주세요."); return; }
@@ -313,7 +403,7 @@ $("measure").onclick = async () => {
   let res;
   try {
     const r = await fetch("/api/send", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ base: shot.base, patient: patient.id, token: patient.token, points: pts, source }) });
+      body: JSON.stringify({ base: shot.base, patient: patient.id, token: patient.token, points: pts, source, symptoms }) });
     res = r.headers.get("content-type")?.includes("json") ? await r.json() : { ok: false, error: await r.text() };
   } catch (e) { res = { ok: false, error: e.message }; }
   $("measure").textContent = "보내기"; $("measure").disabled = false;

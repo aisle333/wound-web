@@ -25,7 +25,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import wraps
 
 import cv2
@@ -56,6 +56,7 @@ SERVE = {"rgb.png", "overlay.png", "web/crop.jpg", "web/meta.json", "web/surface
 ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 NAME_RE = re.compile(r"^(\d{8})_(\d{6})$")
 CAPTURE_RE = re.compile(r"^capture_(\d{8}_\d{6})_\d{6}$")     # 촬영 파일 이름 (팀원 촬영 코드와 같음)
+ALERTS = os.path.join(STORE, "alerts")                         # 촬영 전 체크에서 '바로 병원' 문항을 고른 기록 (환자별 JSON)
 INBOX = os.path.join(STORE, "inbox")                           # 기기에서 받은 원본 사진 데이터
 TOOL = os.path.join(HERE, "wound_tool.py")                     # 측정 도구 (wound_tool.py 의 history/ 는 store/history/ 에 생김)
 
@@ -261,6 +262,7 @@ def read_measurement(pid, name):
     st.setdefault("sent", rec.get("created"))
     st.setdefault("acknowledged", None)
     warnings = rec.get("warnings") or []
+    sym = read_json(os.path.join(d, "symptoms.json"), None)
     return {
         "id": name,
         "time": name_time(name, rec),
@@ -270,6 +272,7 @@ def read_measurement(pid, name):
         "passed": not warnings,
         "status": st,
         "files": files,
+        "symptoms": sym,          # 촬영 전 체크 문항 답 {"watch": [id...], "urgent": [id...]} (없으면 None)
     }
 
 
@@ -282,6 +285,36 @@ def list_measurements(pid):
     return sorted(out, key=lambda m: m["time"])
 
 
+WEEK4_WINDOW = (21, 35)   # 4주 시점으로 볼 측정: 첫 측정 뒤 21~35일 중 28일에 가장 가까운 것
+PAR_REF = 50.0            # 참고 기준: 4주에 면적 50% 이상 감소 (당뇨발 궤양 연구에서 쓰는 경과 지표)
+
+
+def healing_summary(ms):
+    """면적 감소율 PAR [%] = (첫 측정 면적 - 이번 면적) / 첫 측정 면적 x 100. 양수 = 줄어듦.
+    각 측정에 par, days 를 붙이고, 최근 값과 4주 시점 값을 돌려준다."""
+    base = next((m for m in ms if (m["metrics"].get("area_cm2") or 0) > 0), None)
+    if base is None:
+        return None
+    a0 = base["metrics"]["area_cm2"]
+    t0 = datetime.fromisoformat(base["time"])
+    for m in ms:
+        a = m["metrics"].get("area_cm2")
+        m["days"] = (datetime.fromisoformat(m["time"]) - t0).days
+        m["par"] = None if a is None or m["days"] < 0 else round((a0 - a) / a0 * 100, 1)
+    after = [m for m in ms if m["par"] is not None]
+    w4 = [m for m in after if WEEK4_WINDOW[0] <= m["days"] <= WEEK4_WINDOW[1]]
+    w4 = min(w4, key=lambda m: abs(m["days"] - 28)) if w4 else None
+    last = after[-1]
+    return {"baseline_id": base["id"], "baseline_time": base["time"], "baseline_area_cm2": a0,
+            "latest_par": last["par"], "latest_days": last["days"], "latest_id": last["id"],
+            "week4": {"id": w4["id"], "days": w4["days"], "par": w4["par"]} if w4 else None,
+            "week4_date": (t0 + timedelta(days=28)).date().isoformat(), "ref_par": PAR_REF}
+
+
+def load_alerts(pid):
+    return read_json(os.path.join(ALERTS, f"{pid}.json"), [])
+
+
 def patient_view(pid, for_patient=False):
     ms = list_measurements(pid)
     for m in ms:
@@ -289,7 +322,10 @@ def patient_view(pid, for_patient=False):
     if for_patient:                                  # 환자에게는 수신 확인 여부는 빼고 의료진 소견만
         for m in ms:
             m.pop("status", None)
-    return {"patient": get_patient(pid), "measurements": ms}
+            m.pop("symptoms", None)
+        return {"patient": get_patient(pid), "measurements": ms}
+    return {"patient": get_patient(pid), "measurements": ms, "healing": healing_summary(ms),
+            "alerts": load_alerts(pid)}
 
 
 # ---------- 화면 ----------
@@ -382,7 +418,7 @@ def api_view(pid, mid):
 @app.get("/api/config")
 def api_config():
     c = cfg()
-    return jsonify({k: c.get(k) for k in ("notice_final", "depth_tol_mm", "quality")})
+    return jsonify({k: c.get(k) for k in ("notice_final", "depth_tol_mm", "quality", "symptom_check")})
 
 
 @app.get("/api/me")
@@ -397,7 +433,10 @@ def api_patients():
     out = []
     for p in load_patients():
         ms = list_measurements(p["id"])
+        hs = healing_summary(ms) if ms else None
         out.append(dict(p, n=len(ms), unacknowledged=sum(1 for m in ms if not m["status"].get("acknowledged")),
+                        alerts_open=sum(1 for a in load_alerts(p["id"]) if not a.get("acknowledged")),
+                        latest_par=hs["latest_par"] if hs and hs["latest_id"] != hs["baseline_id"] else None,
                         last=ms[-1]["time"] if ms else None,
                         last_opinion=ms[-1]["status"].get("opinion") is not None if ms else None))
     return jsonify(out)
@@ -445,6 +484,11 @@ def api_delete_patient(pid):
         if os.path.isdir(src):
             os.makedirs(dst, exist_ok=True)
             shutil.move(src, os.path.join(dst, sub))
+    # 내원 안내 기록도 함께 옮긴다. 같은 ID 로 다시 등록해도 예전 안내가 다시 나타나지 않게
+    al = os.path.join(ALERTS, f"{pid}.json")
+    if os.path.isfile(al):
+        os.makedirs(dst, exist_ok=True)
+        shutil.move(al, os.path.join(dst, "alerts.json"))
     return jsonify({"ok": True, "id": pid})
 
 
@@ -560,7 +604,8 @@ def api_segment():
         x, y, s = 0.0, 0.0, float(max(img.shape[:2]))
     r_in = float(f.get("r_in", 0) or 0) or None
     r_out = float(f.get("r_out", 0) or 0) or None
-    res = segment.propose(img, x, y, s, xyz=xyz, r_in=r_in, r_out=r_out, use_ai=bool(cfg().get("use_ai", False)))
+    res = segment.propose(img, x, y, s, xyz=xyz, r_in=r_in, r_out=r_out, use_ai=bool(cfg().get("use_ai", False)),
+                          use_color=bool(cfg().get("use_color", False)), red=cfg().get("red"))
     return jsonify({"ok": True, **res})
 
 
@@ -572,7 +617,43 @@ def api_patient_check():
         find_patient_user(request.form.get("patient"), request.form.get("password"))
     if not uid:
         abort(401, "환자 ID 또는 비밀번호가 맞지 않습니다")
-    return jsonify({"ok": True, "patient": uid, "token": make_capture_token(uid)})
+    return jsonify({"ok": True, "patient": uid, "token": make_capture_token(uid),
+                    "symptom_check": cfg().get("symptom_check")})
+
+
+@app.post("/api/device/symptom-alert")
+def api_symptom_alert():
+    """촬영 전 체크에서 '바로 병원' 문항을 고른 환자 → 의료진 화면에 알림으로 남긴다 (촬영은 하지 않음)."""
+    device_ok()
+    uid = capture_token_user(request.form.get("token"))
+    if not uid:
+        abort(401, "환자 확인이 만료되었습니다")
+    try:
+        ans = json.loads(request.form.get("symptoms") or "{}")
+    except ValueError:
+        abort(400, "잘못된 체크 답")
+    sc = cfg().get("symptom_check") or {}
+    ok_ids = {k: {q["id"] for q in sc.get(k, [])} for k in ("watch", "urgent")}
+    ans = {k: [i for i in ans.get(k, []) if i in ok_ids[k]] for k in ("watch", "urgent")}
+    if not ans["urgent"]:
+        abort(400, "'바로 병원' 문항이 없습니다")
+    os.makedirs(ALERTS, exist_ok=True)
+    al = load_alerts(uid)
+    al.append({"time": now(), "symptoms": ans, "acknowledged": None})
+    write_json(os.path.join(ALERTS, f"{uid}.json"), al)
+    return jsonify({"ok": True}), 201
+
+
+@app.post("/api/patients/<pid>/alerts/<int:i>/ack")
+@need("clinician")
+def api_alert_ack(pid, i):
+    pid = safe_id(pid)
+    al = load_alerts(pid)
+    if not 0 <= i < len(al):
+        abort(404)
+    al[i]["acknowledged"] = now()
+    write_json(os.path.join(ALERTS, f"{pid}.json"), al)
+    return jsonify({"ok": True})
 
 
 @app.post("/api/capture-upload/<pid>")
@@ -615,6 +696,9 @@ def api_capture_upload(pid):
         if os.path.exists(os.path.join(src, fn)):
             shutil.copy2(os.path.join(src, fn), os.path.join(d, fn))
     derive(d)
+    cap_st = read_json(base + "_status.json", {})          # 촬영 전 체크 문항 답 (기기가 status 에 넣어 보냄)
+    if isinstance(cap_st.get("symptoms"), dict):
+        write_json(os.path.join(d, "symptoms.json"), cap_st["symptoms"])
     st = {"sent": now(), "acknowledged": None}
     write_status(d, st)
     rec = read_json(os.path.join(d, "record.json"), {})

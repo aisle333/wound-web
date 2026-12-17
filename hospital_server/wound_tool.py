@@ -35,6 +35,7 @@ from datetime import datetime
 from functools import lru_cache
 
 import cv2
+import cvio
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
@@ -44,7 +45,7 @@ from PIL import Image, ImageDraw, ImageFont
 HISTORY_DIR = "history"
 MIN_DISTANCE_MM, MAX_DISTANCE_MM = 300, 500   # 촬영 거리 기준 (REQ-S-03). 원본 값 그대로
 NOISE_MM = 1.0          # 이보다 얕은 깊이는 센서 노이즈로 보고 부피에서 제외
-MAX_WOUND_DEPTH_MM = 40.0   # [웹 연동 수정] 기준면보다 40 mm 넘게 깊은 값은 잡음·배경(책상 등)으로 보고 버린다 (몰드 깊이 4 cm 이하)
+MAX_WOUND_DEPTH_MM = 50.0   # [웹 연동 수정] 기준면보다 50 mm 넘게 깊은 값은 잡음·배경(책상 등)으로 보고 버린다 (측정할 모형 깊이 5 cm 이하)
 NEAR_SURFACE_M = 0.025      # [웹 연동 수정] 기준면은 카메라에 가장 가까운 면(피부·몰드 윗면)에서 찾는다. 2.5 cm 넘게 먼 책상·바닥은 뺀다
 DEPTH_TOL_MM = 1.0      # 깊이 측정 오차 가정값(mm). 팬텀 실측 후 확정할 것. 이 안의 변화는 "불명확"으로 표시
 RANSAC_THRESH_M = 0.002 # 기준면 inlier 거리 2 mm
@@ -109,7 +110,7 @@ def capture_base(path):
 
 
 def load_capture(base):
-    rgb = cv2.imread(base + "_rgb.png")
+    rgb = cvio.imread(base + "_rgb.png")
     if rgb is None:
         sys.exit(f"RGB 파일을 찾을 수 없습니다: {base}_rgb.png")
     if not os.path.exists(base + "_xyz.npy"):
@@ -148,8 +149,8 @@ def load_record(pid, name, arrays=True):
     rec["dir"] = d
     if not arrays:
         return rec
-    rec["rgb"] = cv2.imread(os.path.join(d, "rgb.png"))
-    rec["mask"] = cv2.imread(os.path.join(d, "mask.png"), 0) > 127
+    rec["rgb"] = cvio.imread(os.path.join(d, "rgb.png"))
+    rec["mask"] = cvio.imread(os.path.join(d, "mask.png"), 0) > 127
     rec["depth_mm"] = np.load(os.path.join(d, "depth_mm.npy"))
     return rec
 
@@ -218,7 +219,7 @@ def grabcut_mask(img):
 
 def get_mask(rgb, args):
     if args.mask:
-        m = cv2.imread(args.mask, 0)
+        m = cvio.imread(args.mask, 0)
         if m is None:
             sys.exit(f"마스크 파일을 읽을 수 없습니다: {args.mask}")
         if m.shape != rgb.shape[:2]:
@@ -300,7 +301,7 @@ def measure_volume(xyz, mask, noise_mm=NOISE_MM):
 
     # 깊이맵: 기준면에서 카메라 반대 방향(상처 안쪽)으로의 거리 [m]
     dmap = -((xyz - c) @ n)
-    # [웹 연동 수정] 기준면 위로 5 mm 넘게 튀어나오거나 40 mm 넘게 깊은 값은 잡음·배경 → 비어 있는 값으로 보고 아래에서 보간
+    # [웹 연동 수정] 기준면 위로 5 mm 넘게 튀어나오거나 MAX_WOUND_DEPTH_MM(50 mm) 넘게 깊은 값은 잡음·배경 → 비어 있는 값으로 보고 아래에서 보간
     dmap[(dmap * 1000.0 < -5.0) | (dmap * 1000.0 > MAX_WOUND_DEPTH_MM)] = np.nan
     # [웹 연동 수정] 주변(5x5) 중앙값과 5 mm 넘게 다른 튀는 점도 비어 있는 값으로 (가장자리 잡음)
     med = cv2.medianBlur(np.nan_to_num(dmap * 1000.0, nan=0.0).astype(np.float32), 5)
@@ -325,7 +326,7 @@ def measure_volume(xyz, mask, noise_mm=NOISE_MM):
     # 약한 잡음 제거
     d_f = np.nan_to_num(dmap, nan=0.0).astype(np.float32)
     d_f = cv2.medianBlur(d_f, 5)
-    d_mm = np.clip(d_f * 1000.0, 0.0, MAX_WOUND_DEPTH_MM)   # [웹 연동 수정] 피부면 위(음수)는 0, 40 mm 초과는 자름
+    d_mm = np.clip(d_f * 1000.0, 0.0, MAX_WOUND_DEPTH_MM)   # [웹 연동 수정] 피부면 위(음수)는 0, 50 mm 초과는 자름
 
     # 픽셀이 기준면에 투영된 면적 [m^2]
     du = np.gradient(xyz, axis=1)
@@ -527,6 +528,17 @@ def _change_text(cur, ref):
     return "▲", f"{dd:.1f} mm {L('깊어짐', 'deeper')}", "#ffb454", False
 
 
+SECTION_STEPS_MM = (5, 10, 20, 30, 40, 50)   # 단면 그래프 깊이 축 눈금 후보. 측정할 모형 깊이는 5 cm 이하
+
+
+def section_top_mm(max_depth_mm):
+    """단면 그래프 깊이 축 끝 [mm]: 최대 깊이의 1.1배를 넘는 가장 작은 눈금, MAX_WOUND_DEPTH_MM(50) 이하."""
+    for s in SECTION_STEPS_MM:
+        if s >= max_depth_mm * 1.1:
+            return float(min(s, MAX_WOUND_DEPTH_MM))
+    return float(MAX_WOUND_DEPTH_MM)
+
+
 def render_3d(hist, out_path, prev="auto", texture="depth", zscale=2.0, show=False, step=2, mode="report"):
     """hist: 시간순 기록 전체(마지막이 현재, arrays 포함).
     의료진용 한 페이지: 3D + 사진 위 깊이 + 수치표/신뢰도 + 변화 + 경과 + 안내."""
@@ -620,6 +632,7 @@ def render_3d(hist, out_path, prev="auto", texture="depth", zscale=2.0, show=Fal
         axs = fig.add_subplot(gs[0, col_i * 2:col_i * 2 + 2], facecolor=CARD)
         for rec, tag, key in ([(prev, tags[0], "prev")] if prev else []) + [(cur, tags[-1], "cur")]:
             xs_, ln = section(rec, axis)
+            ln = np.clip(ln, 0.0, MAX_WOUND_DEPTH_MM)
             wmm = float(np.sum(ln > NOISE_MM) * mmpp)
             lab = f"{tag} {pretty_ts(rec['name'])[5:10]}   {L('단면 최대', 'section max')} {ln.max():.1f} mm · {L('폭', 'width')} {wmm:.0f} mm"
             axs.fill_between(xs_, 0, ln, color=COLORS[key], alpha=0.28 if key == "cur" else 0.10)
@@ -627,7 +640,9 @@ def render_3d(hist, out_path, prev="auto", texture="depth", zscale=2.0, show=Fal
                      ls="-" if key == "cur" else "--", label=lab)
         axs.axhline(0, color="#888", lw=1)
         axs.set_xlim(-side_mm / 2, side_mm / 2)
-        axs.set_ylim(vmax * 1.45, -vmax * 0.10)
+        sec_top = section_top_mm(max(float(r["metrics"]["max_depth_mm"]) for r in recs))
+        axs.set_ylim(sec_top * 1.35, -sec_top * 0.05)    # 아래 = 깊음. 눈금은 0~sec_top mm (50 mm 이하), 그 아래는 범례 자리
+        axs.set_yticks(np.arange(0, sec_top + 1e-6, 1 if sec_top <= 5 else 2 if sec_top <= 10 else 5 if sec_top <= 20 else 10))
         axs.tick_params(colors="#c8c8c8", labelsize=10)
         for sp in axs.spines.values():
             sp.set_color("#444")
@@ -985,7 +1000,7 @@ def compare_images(prev, cur, out_path):
     items.append(((14, 176), L(DISCLAIMER_KO, DISCLAIMER_EN), 15, (200, 200, 200), None, "la"))
     tab = draw_texts(tab, items)
     out = np.vstack([top, tab])
-    cv2.imwrite(out_path, out)
+    cvio.imwrite(out_path, out)
     return out_path, verdict
 
 
@@ -1020,7 +1035,7 @@ def trend_image(pid, recs, out_path):
         cv2.circle(img, p, 6, (255, 200, 80), -1)
     items.append(((14, H - 28), L(f"세로 막대 = 측정 오차 ±{DEPTH_TOL_MM:.1f} mm.  " + DISCLAIMER_KO,
                                  f"Bars = ±{DEPTH_TOL_MM:.1f} mm error.  " + DISCLAIMER_EN), 14, (200, 200, 200), None, "la"))
-    cv2.imwrite(out_path, draw_texts(img, items))
+    cvio.imwrite(out_path, draw_texts(img, items))
     return out_path
 
 
@@ -1038,8 +1053,8 @@ def cmd_measure(args):
     name = timestamp_of(base)
     out = os.path.join(patient_dir(args.patient), name)
     os.makedirs(out, exist_ok=True)
-    cv2.imwrite(os.path.join(out, "rgb.png"), rgb)
-    cv2.imwrite(os.path.join(out, "mask.png"), mask.astype(np.uint8) * 255)
+    cvio.imwrite(os.path.join(out, "rgb.png"), rgb)
+    cvio.imwrite(os.path.join(out, "mask.png"), mask.astype(np.uint8) * 255)
     np.save(os.path.join(out, "depth_mm.npy"), depth_mm)
     rec = dict(patient_id=args.patient, name=name, capture_base=base,
                metrics=metrics, warnings=warnings,
@@ -1051,16 +1066,16 @@ def cmd_measure(args):
     ov = render_overlay(rgb, mask, depth_mm, vmax, fmt_label(metrics))
     ov = info_bar(ov, metrics, pretty_ts(name))
     ov_path = os.path.join(out, "overlay.png")
-    cv2.imwrite(ov_path, ov)
+    cvio.imwrite(ov_path, ov)
 
     # 상처 부위 확대본 (실제 크기 기준 자동 크롭)
     zrec = dict(metrics=metrics, rgb=rgb, mask=mask, depth_mm=depth_mm)
     side_mm = 1.7 * metrics["extent_mm"]
     zr, zm, zd = crop_same_scale(zrec, side_mm)
     zoom = render_overlay(zr, zm, zd, vmax, fmt_label(metrics), mm_per_px=side_mm / PANEL)
-    cv2.imwrite(os.path.join(out, "overlay_zoom.png"), zoom)
+    cvio.imwrite(os.path.join(out, "overlay_zoom.png"), zoom)
     relief = render_relief(zr, zm, zd, vmax, fmt_label(metrics), side_mm / PANEL)
-    cv2.imwrite(os.path.join(out, "overlay_relief.png"), relief)
+    cvio.imwrite(os.path.join(out, "overlay_relief.png"), relief)
 
     print(f"[{args.patient}] {pretty_ts(name)}")
     print(f"  최대 깊이 {metrics['max_depth_mm']:.1f} mm | 평균 깊이 {metrics['mean_depth_mm']:.1f} mm | "
@@ -1104,7 +1119,7 @@ def cmd_compare(args):
     print("저장:", p)
     print(verdict)
     if args.show:
-        cv2.imshow("compare", cv2.imread(p))
+        cv2.imshow("compare", cvio.imread(p))
         cv2.waitKey(0)
 
 

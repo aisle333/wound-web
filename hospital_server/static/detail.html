@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>환자 상세 - 당뇨발 궤양 추적 관찰</title>
 <link rel="stylesheet" href="/static/css/app.css?v=20261216d">
-<style>.badtxt { color: var(--bad); }</style>
+<style>.badtxt { color: var(--bad); } .hide { display: none; } .symtag { display:inline-block; padding:2px 8px; margin:2px 4px 2px 0; border-radius:6px; background:#fdf3e1; color:#9a6200; font-size:13px; } .symtag.bad { background:#fdecea; color:#b42318; font-weight:600; }</style>
 <script type="importmap">
 { "imports": { "three": "/static/vendor/three/three.module.js", "three/addons/": "/static/vendor/three/addons/" } }
 </script>
@@ -22,10 +22,23 @@
   <div class="sub" id="meta"></div>
   <div class="space"></div>
 
+  <div class="card hide" id="alertCard" style="border-color:#e5484d;background:#fffafa">
+    <h2 style="color:#b42318">바로 병원 내원 안내가 나간 기록</h2>
+    <div id="alertList"></div>
+  </div>
+  <div class="space hide" id="alertSp"></div>
+
+  <div class="card" id="parCard">
+    <h2>면적 감소율 <span class="sub">(첫 측정 대비 · 핵심 지표)</span></h2>
+    <div class="grid g3 kpis" id="parKpi" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))!important"></div>
+    <div class="sub" id="parNote" style="margin-top:8px"></div>
+  </div>
+  <div class="space"></div>
+
   <div class="grid g3">
     <div class="card"><h2>면적 (cm²)</h2><div class="chart-box"><canvas id="cArea"></canvas></div></div>
     <div class="card"><h2>최대 깊이 (mm)</h2><div class="chart-box"><canvas id="cDepth"></canvas></div></div>
-    <div class="card"><h2>첫 측정 대비 면적 변화 (%)</h2><div class="chart-box"><canvas id="cPar"></canvas></div></div>
+    <div class="card"><h2>면적 감소율 (%) <span class="sub">· 줄어들수록 위로</span></h2><div class="chart-box"><canvas id="cPar"></canvas></div></div>
   </div>
   <div class="space"></div>
 
@@ -61,6 +74,9 @@
       <div class="grid g2 kpis" id="selKpi"></div>
       <div class="space"></div>
       <dl class="kv" id="selMetrics"></dl>
+      <div class="space"></div>
+      <h2 style="font-size:15px">촬영 전 환자 체크</h2>
+      <div id="selSym" class="sub"></div>
     </div>
     <div class="card">
       <h2>측정 신뢰도</h2>

@@ -48,3 +48,7 @@ pip install pyrealsense2            (D435i 를 쓸 때)
 | 환자 | DF-001, DF-002, DF-003 (= 환자 ID) | 1234 |
 
 자세한 내용은 각 폴더의 README.md.
+
+## 버튼으로 켜고 끄기
+
+`3_launcher.bat` 을 켜 두고 기기 버튼을 **길게(1.5초) 누르면** 병원 서버와 촬영 기기가 켜지고, 다시 길게 누르면 꺼진다. PC 에 로그인할 때 자동으로 기다리게 하려면 `autostart_on.bat` 을 한 번 실행한다. 자세한 내용은 `capture_device/README.md`.

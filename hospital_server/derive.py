@@ -17,6 +17,7 @@ import json
 import os
 
 import cv2
+import cvio
 import numpy as np
 
 N = 200          # 깊이 격자 한 변 (meta.json)
@@ -24,6 +25,7 @@ PHOTO = 400      # crop.jpg 한 변 (px)
 MESH = 120       # 3D 메쉬 격자 한 변
 SIDE_FACTOR = 1.7
 SECTION_SIGMA = 2.0 * N / 480    # 팀원 코드: 480px 패널에서 sigma 2
+SECTION_MAX_MM = 50.0            # 측정할 모형 깊이는 5 cm 이하 (wound_tool.MAX_WOUND_DEPTH_MM 과 같게)
 
 
 def _affine(metrics, side_mm, size):
@@ -67,8 +69,8 @@ def _write_ply(path, rgb, depth, side_mm):
 def _load(folder):
     with open(os.path.join(folder, "record.json"), encoding="utf-8") as f:
         rec = json.load(f)
-    rgb = cv2.imread(os.path.join(folder, "rgb.png"))
-    mask = cv2.imread(os.path.join(folder, "mask.png"), 0)
+    rgb = cvio.imread(os.path.join(folder, "rgb.png"))
+    mask = cvio.imread(os.path.join(folder, "mask.png"), 0)
     depth = np.load(os.path.join(folder, "depth_mm.npy"), allow_pickle=False).astype(np.float32)
     if rgb is None or mask is None:
         raise ValueError("rgb.png 또는 mask.png 를 읽지 못했습니다")
@@ -87,7 +89,7 @@ def _view(m, rgb, mask, depth, side):
         py, px = np.unravel_index(int(np.argmax(np.where(mk, dp, -1e9))), dp.shape)
     else:
         py, px = N // 2, N // 2
-    blur = cv2.GaussianBlur(dp, (0, 0), SECTION_SIGMA)
+    blur = np.clip(cv2.GaussianBlur(dp, (0, 0), SECTION_SIGMA), 0.0, SECTION_MAX_MM)
     pos = [round((k - N / 2) * side / N, 2) for k in range(N)]
     meta = {
         "side_mm": round(side, 3),
