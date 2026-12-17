@@ -471,8 +471,6 @@ def api_capture():
     st = with_hardware(st)
     if not st.get("all_ok"):                         # 거리, 기울기, 상처 위치(+ ToF 거리)가 모두 맞을 때만 (폰 버튼도 잠김)
         abort(409, "거리, 기울기, 상처 위치가 모두 기준 안일 때만 촬영할 수 있습니다")
-    if LINK:
-        LINK.laser_off_for_capture()                 # 십자 레이저가 사진에 찍히지 않게 끄고 0.2초 기다림
     try:
         rgb, xyz = CAM.capture()
     except RuntimeError as e:
@@ -513,16 +511,6 @@ def request_segment(name, base, x, y, side):
     except Exception as e:
         ai["error"] = f"서버에 연결하지 못했습니다 ({e})"
     return ai
-
-
-@app.post("/api/laser")
-def api_laser():
-    """폰의 [십자 레이저] 버튼. on=true 면 최대 laser_max_s 초 동안 켜 둔다 (거리가 맞을 때만 실제로 켜짐)."""
-    if not LINK or not LINK.state()["connected"]:
-        abort(409, "아두이노가 연결되어 있지 않습니다")
-    on = bool((request.get_json(silent=True) or {}).get("on"))
-    LINK.laser(on)
-    return jsonify({"ok": True, "laser_on": on})
 
 
 @app.get("/captures/<fn>")

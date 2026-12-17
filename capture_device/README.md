@@ -2,7 +2,7 @@
 
 D435i 에 붙은 미니 컴퓨터에서 도는 프로그램. **시연에서는 PC 가 미니 컴퓨터를 대신한다.**
 기기는 가벼운 일(영상, 실시간 피드백, 촬영, 보내기)만 하고, 측정 계산은 병원 서버가 한다.
-아두이노(물리 버튼, ToF 거리 센서, 십자 레이저, LED)는 USB 로 연결한다 (아래 "아두이노"). 연결하지 않아도 촬영 앱은 돈다.
+아두이노(물리 버튼, ToF 거리 센서, LED)는 USB 로 연결한다 (아래 "아두이노"). 연결하지 않아도 촬영 앱은 돈다.
 
 ```
 python capture_server.py            D435i 로 켜기
@@ -52,22 +52,20 @@ python capture_server.py --https    폰 ↔ 기기 암호화
 병원 서버가 `--https` 면 `config.json` 의 server 를 `https://...` 로 바꾼다.
 기기는 병원 서버 인증서만 믿는다: `certs/server.crt` (병원 서버의 `certs/wound.crt` 를 복사) → 없으면 같은 PC 의 `../hospital_server/certs/wound.crt` 를 쓴다 (시연용).
 
-## 아두이노 (물리 버튼, ToF 거리, 십자 레이저, LED)
+## 아두이노 (물리 버튼, ToF 거리, LED)
 
 `arduino_link.py` 가 아두이노와 USB 시리얼(9600 baud)로 통신한다. 통신 방식은 팀원 integrated button 코드와 같다.
 
 | 방향 | 내용 | 촬영 앱이 하는 일 |
 |---|---|---|
-| 아두이노 → PC | `DIST:360 mm / READY` | 읽기만 하고 화면에는 보이지 않는다. 거리는 카메라(D435i)로 판단. `require_tof: true` 로 바꾸면 ToF 도 READY·30~50 cm 여야 촬영·레이저 |
+| 아두이노 → PC | `DIST:360 mm / READY` | 읽기만 하고 화면에는 보이지 않는다. 거리는 카메라(D435i)로 판단. `require_tof: true` 로 바꾸면 ToF 도 READY·30~50 cm 여야 촬영 |
 | 아두이노 → PC | `CAPTURE` (물리 버튼) | 폰 화면의 [촬영] 을 누른 것과 같다 → 자동 경계 → 경계 확인 화면. 조건이 안 맞으면 안내만 |
 | 아두이노 → PC | `LONG` (버튼 1.5초 이상) | `launcher.py` 로 켰을 때(`--exit-on-long`): 촬영 앱이 꺼지고, launcher 가 병원 서버도 끈 뒤 다시 버튼을 기다린다 |
 | 아두이노 → PC | `CAPTURE BLOCKED` | 폰에 "거리가 맞지 않아 촬영이 막혔어요" |
-| PC → 아두이노 | `L` / `X` | 폰의 [십자 레이저 켜기/끄기]. 켜 두는 동안 0.8초마다 L (아두이노가 1초 뒤 스스로 끔), 최대 30초 |
-| PC → 아두이노 | `X` 후 0.2초 | 촬영 직전에 레이저를 꺼서 사진에 안 찍히게 |
 
 - **브레드보드 LED** (촬영 불가능한 거리일 때 켜짐) 는 아두이노 스케치가 스스로 켜고 끈다. 촬영 앱은 관여하지 않는다.
 - 포트는 자동으로 찾는다 (`config.json` → `arduino.port: "auto"`). 안 되면 `"COM3"` 처럼 적거나 `--arduino-port COM3`.
-- 아두이노가 없거나 빠져도 촬영 앱은 그대로 돈다 (레이저 버튼이 사라지고, 2초마다 다시 연결 시도). 아예 끄려면 `--no-arduino`.
+- 아두이노가 없거나 빠져도 촬영 앱은 그대로 돈다 (화면에 [촬영] 버튼이 나오고, 2초마다 다시 연결 시도). 아예 끄려면 `--no-arduino`.
 - 아두이노 IDE 시리얼 모니터를 열어 두면 포트를 같이 쓸 수 없다. 촬영 앱을 켜기 전에 닫는다.
 
 | 설정 (config.json → arduino) | 내용 |
@@ -75,8 +73,7 @@ python capture_server.py --https    폰 ↔ 기기 암호화
 | enabled | 아두이노를 쓸지 (기본 true) |
 | port | `auto` 또는 `COM3` 등 |
 | baud | 9600 (스케치의 Serial.begin 과 같게) |
-| require_tof | 기본 false (ToF 안 씀). true 면 ToF 거리가 READY·30~50 cm 일 때만 촬영·레이저 |
-| laser_max_s | 레이저를 한 번에 켜 두는 최대 시간 (초) |
+| require_tof | 기본 false (ToF 안 씀). true 면 ToF 거리가 READY·30~50 cm 일 때만 촬영 |
 
 ### 버튼 길게 누르기로 시스템 켜기/끄기 (`../launcher.py`)
 

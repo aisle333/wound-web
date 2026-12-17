@@ -98,7 +98,6 @@
       <li id="ckPos"><span class="mark">·</span><span class="name">상처 위치</span><span class="val" id="pos">-</span><span class="note" id="posNote"></span></li>
     </ul>
     <div class="guide" id="guide"></div>
-    <button id="laser" class="hide" style="width:100%;margin-top:8px">십자 레이저 켜기</button>
     <button class="primary big" id="shot" disabled>촬영</button>
     <div class="guide2 hide" id="hwNote" style="margin-top:6px">기기 버튼을 짧게 누르면 촬영돼요. (길게 누르면 기기가 꺼져요)</div>
   </div>
@@ -217,14 +216,14 @@ function drawOverlay(st) {
 
 function setCheck(id, state) { $(id).className = state; $(id).querySelector(".mark").textContent = state === "ok" ? "✓" : state === "no" ? "!" : "·"; }
 
-// ---------- 아두이노: 물리 버튼, ToF 거리, 십자 레이저 ----------
+// ---------- 아두이노: 물리 버튼, ToF 거리 ----------
 let btnSeq = null, blkSeq = null;
 function hardware(st) {
   const hw = st.hw || {};
   const on = !!hw.connected;
-  ["laser", "hwNote"].forEach((k) => $(k).classList.toggle("hide", !on));
+  $("hwNote").classList.toggle("hide", !on);
+  $("shot").classList.toggle("hide", on);           // 기기 버튼이 있으면 화면 [촬영] 버튼은 숨긴다 (기기 버튼이 대신 누름)
   if (!on) { btnSeq = blkSeq = null; return; }
-  $("laser").textContent = hw.laser_on ? "십자 레이저 끄기" : "십자 레이저 켜기";
   // 물리 버튼: 아두이노가 CAPTURE 를 보내면 화면의 [촬영] 을 누른 것과 같다
   const live = !$("stepLive").classList.contains("hide");
   if (btnSeq !== null && hw.button_seq > btnSeq && live) {
@@ -237,13 +236,6 @@ function hardware(st) {
   }
   btnSeq = hw.button_seq; blkSeq = hw.blocked_seq;
 }
-$("laser").onclick = async () => {
-  const on = !(last?.hw?.laser_on);
-  try {
-    const r = await fetch("/api/laser", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on }) });
-    if (!r.ok) throw new Error(await r.text());
-  } catch (e) { alert("레이저를 조작하지 못했습니다: " + e.message); }
-};
 
 async function poll() {
   try {

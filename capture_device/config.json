@@ -24,5 +24,5 @@
     "require_tof": false,
     "laser_max_s": 30
   },
-  "_arduino": "물리 버튼(CAPTURE)·십자 레이저(L/X). port 는 COM3 처럼 적거나 auto(자동 찾기). 거리는 카메라(D435i)로 판단하고 ToF 센서 거리는 화면에 보이지 않는다 (require_tof=true 로 바꾸면 ToF 도 30~50 cm 여야 촬영). 레이저는 폰 버튼으로 최대 laser_max_s 초 켬. LED 는 아두이노 스케치가 직접 제어"
+  "_arduino": "물리 버튼(CAPTURE). 연결되면 폰 화면의 [촬영] 버튼은 숨고 기기 버튼으로 찍는다. port 는 COM3 처럼 적거나 auto(자동 찾기). 거리는 카메라(D435i)로 판단하고 ToF 센서 거리는 화면에 보이지 않는다 (require_tof=true 로 바꾸면 ToF 도 30~50 cm 여야 촬영). LED 는 아두이노 스케치가 직접 제어"
 }
