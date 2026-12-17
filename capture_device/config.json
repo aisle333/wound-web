@@ -16,12 +16,5 @@
   "arrow_flip_y": false,
   "preview_fps": 12,
   "tilt_max_deg": 15.0,
-  "_note": "거리 30~50 cm 는 REQ-S-03 값(병원 서버 quality.distance_mm 과 같게), 허용 기울기 15도는 임시값(RA 확인 후 수정). 3도 이내는 '수직 OK(최적)' 표시용",
-  "tof": {
-    "enabled": true,
-    "port": "",
-    "baud": 115200,
-    "offset_mm": 0.0
-  },
-  "_tof": "거리를 VL53L4CD(아두이노 USB)로 판단. port 비우면 아두이노 자동 찾기(예: COM5 로 지정 가능). offset_mm = 카메라 기준 거리 - ToF 값 (센서가 카메라보다 뒤에 있으면 +). 연결이 안 되면 자동으로 카메라 거리 사용"
+  "_note": "거리 30~50 cm 는 REQ-S-03 값(병원 서버 quality.distance_mm 과 같게), 허용 기울기 15도는 임시값(RA 확인 후 수정). 3도 이내는 '수직 OK(최적)' 표시용"
 }

@@ -64,7 +64,6 @@ def load_cfg():
         "arrow_flip_x": cap.get("arrow_flip_x", False),
         "arrow_flip_y": cap.get("arrow_flip_y", False),
         "preview_fps": cap.get("preview_fps", 12),
-        "tof": {"enabled": False, "port": "", "baud": 115200, "offset_mm": 0.0, **cap.get("tof", {})},
     }
 
 
@@ -185,19 +184,13 @@ def plane_status(depth_m, K):
     n, c, inlier, rms = r
     lo, hi = CFG["distance_mm"]
     HIST["dist"].append(float(c[2] * 1000))
-    dist_cam = float(np.median(HIST["dist"]))                           # D435i 피부면까지 거리
-    tof_mm = TOF.distance_mm() if TOF else None
-    if tof_mm is not None:                                               # ToF 가 있으면 거리는 ToF 로 판단
-        dist = steady("dist", tof_mm + CFG["tof"]["offset_mm"], 3.0)
-    else:
-        dist = steady("dist", dist_cam, 3.0)                             # 3 mm 미만 변화는 무시
+    dist = steady("dist", float(np.median(HIST["dist"])), 3.0)          # 3 mm 미만 변화는 무시
     HIST["tilt"].append(float(np.degrees(np.arccos(min(abs(n[2]), 1.0)))))
     tilt = steady("tilt", float(np.median(HIST["tilt"])), 0.5)          # 0.5° 미만 변화는 무시
     # 렌즈가 보는 방향을 돌려야 할 방향 (영상 기준: x 오른쪽 +, y 아래쪽 +)
     tx = float(np.degrees(np.arctan2(-n[0], -n[2]))) * (-1 if CFG["arrow_flip_x"] else 1)
     ty = float(np.degrees(np.arctan2(-n[1], -n[2]))) * (-1 if CFG["arrow_flip_y"] else 1)
     st = {"found": True, "distance_mm": round(dist, 1), "tilt_deg": round(tilt, 1),
-          "distance_src": "ToF" if tof_mm is not None else "카메라", "distance_cam_mm": round(dist_cam, 1),
           "turn_x_deg": round(tx, 1), "turn_y_deg": round(ty, 1), "inlier_ratio": round(inlier, 2),
           "distance_ok": lo <= dist <= hi, "vertical_ok": tilt <= CFG["vertical_ok_deg"],
           "tilt_ok": tilt <= CFG["tilt_max_deg"]}
@@ -354,7 +347,6 @@ def view_rect():
 app = Flask(__name__, static_folder="static", static_url_path="/static")
 CAM = None
 ARGS = None
-TOF = None
 
 
 def guide_overlay(img):
@@ -405,8 +397,6 @@ def api_status():
     _, st = CAM.frame()
     st["config"] = {k: v for k, v in CFG.items() if k not in ("device_key", "server")}   # 기기 키는 폰에 보내지 않는다
     st["server_view"] = server_for_phone()
-    if TOF:
-        st["tof_state"] = TOF.state
     return jsonify(st)
 
 
@@ -553,9 +543,6 @@ if __name__ == "__main__":
                 ARGS.server_cert = os.path.abspath(c)
                 break
     ARGS.server = ARGS.server.rstrip("/")
-    if CFG["tof"]["enabled"]:
-        from tof import ToF
-        TOF = ToF(CFG["tof"]["port"], CFG["tof"]["baud"])
     CAM = Camera(fake=ARGS.fake)
     print(f"병원 서버: {ARGS.server}")
     ctx = None

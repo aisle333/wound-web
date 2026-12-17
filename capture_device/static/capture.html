@@ -174,8 +174,7 @@ async function poll() {
       const [lo, hi] = C.distance_mm;
       setCheck("ckDist", st.distance_ok ? "ok" : "no");
       $("dist").textContent = `${nf(st.distance_mm / 10)} cm`;
-      $("distNote").textContent = (st.distance_src === "ToF" ? "ToF" : "") +
-        (st.distance_ok ? "" : (st.distance_src === "ToF" ? " · " : "") + (st.distance_mm < lo ? "너무 가까움" : "너무 멂"));
+      $("distNote").textContent = st.distance_ok ? "" : st.distance_mm < lo ? "너무 가까움" : "너무 멂";
       setCheck("ckTilt", st.tilt_ok ? "ok" : "no");
       $("tilt").textContent = `${nf(st.tilt_deg)}°`;
       $("tiltNote").textContent = st.vertical_ok ? "수직" : st.tilt_ok ? "" : "기울기 큼";
