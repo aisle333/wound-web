@@ -81,9 +81,11 @@ def depth_probability(xyz, x0, y0, s, r_in, r_out):
     dd = d[inner & (d < 40.0)]
     dmax = float(np.nanpercentile(dd, 99)) if dd.size > 50 else 0.0
     snr = dmax / noise
-    pd = 1.0 / (1.0 + np.exp(-(d - D0) / K))
+    d0 = max(D0, 3.0 * rms * 1000.0)                         # 촬영 화면 실시간 감지와 같은 기준: max(1 mm, 피부면 잔차 x 3)
+    pd = 1.0 / (1.0 + np.exp(-(d - d0) / K))
     pd[(d > 40.0) | (r > r_out)] = 0.0                       # 4 cm 넘게 깊은 곳(책상 등)과 파란 원 밖은 상처 아님
-    info = {"depth_max_mm": round(dmax, 2), "plane_rms_mm": round(rms * 1000.0, 3), "snr": round(snr, 2)}
+    info = {"depth_thr_mm": round(d0, 2), "depth_max_mm": round(dmax, 2), "plane_rms_mm": round(rms * 1000.0, 3), "snr": round(snr, 2)}
+    info["_d"] = _crop(np.nan_to_num(d, nan=0.0).astype(np.float32), x0, y0, s, 0.0)
     return _crop(pd.astype(np.float32), x0, y0, s, np.nan), info
 
 
@@ -95,6 +97,7 @@ def propose(rgb, x, y, s, xyz=None, r_in=None, r_out=None, max_points=40, use_ai
     p_d, info = (None, {"reason": "깊이 자료 없음"})
     if xyz is not None and r_in and r_out:
         p_d, info = depth_probability(xyz, x0, y0, s, r_in, r_out)
+    d_s = info.pop("_d", None)
     w = 0.0
     if p_d is not None:
         w = float(np.clip((info["snr"] - SNR_LO) / (SNR_HI - SNR_LO), 0.0, 1.0))
@@ -110,6 +113,11 @@ def propose(rgb, x, y, s, xyz=None, r_in=None, r_out=None, max_points=40, use_ai
 
     m = (p > THRESH).astype(np.uint8)
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    if p_d is not None and w >= 1.0 and d_s is not None:
+        # 확실한 곳(잡음 x3 보다 깊은 곳)에서 찾고, 가장자리만 1 mm 기준까지 조금(약 4 픽셀) 넓힌다
+        # → 잡음으로 생긴 얕은 덩어리가 상처에 붙어 따라 나오지 않는다
+        band = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+        m = (band & (d_s > D0)).astype(np.uint8)
     nlab, lab, stats, cent = cv2.connectedComponentsWithStats(m)
     base = {"w_depth": round(w, 2), **info}
     if nlab <= 1:
