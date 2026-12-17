@@ -484,8 +484,20 @@ def api_capture():
     np.save(base + "_xyz.npy", xyz)
     with open(base + "_status.json", "w", encoding="utf-8") as f:      # 찍은 순간의 거리, 기울기 기록
         json.dump(st, f, ensure_ascii=False)
-    # 서버에서 자동 경계 제안 받기 (깊이 + AI). 실패하면 폰에서 직접 그리면 된다
+    # 처음 경계: 촬영 전 노란 틀. 틀이 없으면 서버 자동 경계. 둘 다 없으면 폰에서 직접 그리면 된다
     x, y, side = view_rect()
+    live = st.get("wound_contour") or []
+    if len(live) >= 3:
+        # 버튼 누른 순간 화면에 보이던 노란 틀을 그대로 경계로 쓴다 (서버에서 다시 계산하면 모양이 바뀜)
+        ai = {"points": [[round(float(px), 1), round(float(py), 1)] for px, py in live], "cue": "촬영 전 틀", "error": None}
+    else:
+        ai = request_segment(name, base, x, y, side)
+    return jsonify({"base": name, "photo": f"/captures/{name}_rgb.png", "status": st,
+                    "view": {"x": x, "y": y, "s": side}, "ai": ai})
+
+
+def request_segment(name, base, x, y, side):
+    """촬영 전 틀이 없을 때만: 병원 서버에 자동 경계 계산을 부탁한다. 실패하면 폰에서 직접 그리면 된다."""
     ai = {"points": [], "error": None}
     try:
         with open(base + "_rgb.png", "rb") as f1, open(base + "_xyz.npy", "rb") as f2:
@@ -500,8 +512,7 @@ def api_capture():
             ai["error"] = res.get("error", f"서버 오류 {code}")
     except Exception as e:
         ai["error"] = f"서버에 연결하지 못했습니다 ({e})"
-    return jsonify({"base": name, "photo": f"/captures/{name}_rgb.png", "status": st,
-                    "view": {"x": x, "y": y, "s": side}, "ai": ai})
+    return ai
 
 
 @app.post("/api/laser")
