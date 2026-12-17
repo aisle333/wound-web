@@ -87,7 +87,7 @@ def depth_probability(xyz, x0, y0, s, r_in, r_out):
     return _crop(pd.astype(np.float32), x0, y0, s, np.nan), info
 
 
-def propose(rgb, x, y, s, xyz=None, r_in=None, r_out=None, max_points=20, use_ai=True):
+def propose(rgb, x, y, s, xyz=None, r_in=None, r_out=None, max_points=40, use_ai=True):
     """확대 범위(x, y, s) 안에서 경계를 찾아 다각형(원본 사진 좌표)으로 돌려준다.
     use_ai=False 면 AI 를 돌리지 않고 깊이만으로 찾는다 (config.json 의 use_ai)."""
     x0, y0, s = int(round(x)), int(round(y)), int(round(s))
@@ -122,9 +122,9 @@ def propose(rgb, x, y, s, xyz=None, r_in=None, r_out=None, max_points=20, use_ai
     one = cv2.morphologyEx(one, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
     cnts, _ = cv2.findContours(one, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     cnt = max(cnts, key=cv2.contourArea)
-    eps = 0.01 * cv2.arcLength(cnt, True)
+    eps = 0.004 * cv2.arcLength(cnt, True)                   # 깊이로 찾은 모양을 최대한 그대로 (둘레의 0.4% 오차)
     poly = cv2.approxPolyDP(cnt, eps, True)
-    while len(poly) > max_points:                            # 폰에서 손가락으로 고치기 좋게 점 20개 이하
+    while len(poly) > max_points:                            # 폰에서 손가락으로 고칠 수 있게 점 40개 이하
         eps *= 1.4
         poly = cv2.approxPolyDP(cnt, eps, True)
     pts = [[float(px + x0), float(py + y0)] for px, py in poly[:, 0, :]]

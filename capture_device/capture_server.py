@@ -87,6 +87,7 @@ GV, GU = np.mgrid[0:H:STEP, 0:W:STEP]
 K3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
 K5 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
 NEAR_M = 0.025          # 기준 피부 = 카메라에서 가장 가까운 면 (그보다 2.5 cm 넘게 먼 책상·바닥은 기준에서 뺌)
+CAPTURE_FRAMES = 10     # 촬영할 때 평균 내는 장 수 (30 fps 에서 약 0.3초. 그동안 카메라를 움직이지 않는다)
 MAX_WOUND_MM = 40.0     # 피부면보다 4 cm 넘게 깊은 곳은 상처가 아니라 배경(책상 등)으로 본다 (몰드 깊이 4 cm 이하)
 
 # 실시간 표시가 프레임마다 흔들리지 않게 최근 값을 모아서 쓴다 (상태는 초당 5번 계산)
@@ -206,6 +207,7 @@ class Camera:
         self.rgb = np.zeros((H, W, 3), np.uint8)
         self.status = {"found": False, "camera": "시작하는 중"}
         self.want = None                  # 촬영 요청 (threading.Event, 결과)
+        self.cap_buf = []                 # 촬영할 때 모으는 깊이 프레임
         self.last_status_t = 0
         threading.Thread(target=self._run_fake if fake else self._run_real, daemon=True).start()
 
@@ -264,7 +266,7 @@ class Camera:
                         continue
                     if self.want:                              # 팀원 촬영 코드와 같은 방법으로 xyz 계산
                         xyz = np.asanyarray(pc.calculate(d).get_vertices()).view(np.float32).reshape(H, W, 3).copy()
-                        self._deliver(np.asanyarray(ca.get_data()).copy(), xyz)
+                        self._collect(np.asanyarray(ca.get_data()).copy(), xyz)
                     if need_status:
                         it = d.profile.as_video_stream_profile().intrinsics
                         self._update(None, np.asanyarray(d.get_data()).astype(np.float32) * scale,
@@ -302,7 +304,7 @@ class Camera:
             rgb[r < 1] = (70, 70, 165)
             rgb = cv2.GaussianBlur(rgb, (0, 0), 1.5)
             if self.want:
-                self._deliver(rgb, np.dstack([rx * z, ry * z, z]).astype(np.float32))
+                self._collect(rgb, np.dstack([rx * z, ry * z, z]).astype(np.float32))
             self._update(rgb, z, (fx, fy, ppx, ppy))
             time.sleep(1 / 15)
 
@@ -310,8 +312,23 @@ class Camera:
         with self.lock:
             return self.rgb.copy(), dict(self.status)
 
+    def _collect(self, rgb, xyz):
+        """촬영: 한 장이 아니라 연속 CAPTURE_FRAMES 장의 깊이를 칸마다 평균해서 저장한다 (잡음 줄이기).
+        깊이가 없는 칸(z=0)은 평균에서 뺀다. 사진은 마지막 장."""
+        self.cap_buf.append(xyz)
+        if len(self.cap_buf) < CAPTURE_FRAMES:
+            return
+        st = np.stack(self.cap_buf)
+        self.cap_buf = []
+        ok = st[..., 2] > 0
+        cnt = ok.sum(axis=0)
+        avg = (st * ok[..., None]).sum(axis=0) / np.maximum(cnt, 1)[..., None]
+        avg[cnt == 0] = 0
+        self._deliver(rgb, avg.astype(np.float32))
+
     def capture(self, timeout=5):
         ev, box = threading.Event(), {}
+        self.cap_buf = []
         self.want = (ev, box)
         if not ev.wait(timeout):
             self.want = None
