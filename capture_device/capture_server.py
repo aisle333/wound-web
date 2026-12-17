@@ -98,6 +98,7 @@ NEAR_M = 0.025          # 기준 피부 = 카메라에서 가장 가까운 면 (
 WOUND_MIN_MM, WOUND_MAX_THR_MM = 0.8, 2.0
 MIN_WOUND_CELLS = 8      # 이보다 작은 덩어리는 잡음
 RIM_BG_FRAC = 0.10       # 바깥 원 둘레의 10% 이상에 닿은 파인 영역만 책상·바닥(배경)으로 본다
+SKIN_UP_MM = 10.0        # 피부면보다 1 cm 넘게 솟은 곳(손 등)은 피부로 보지 않는다
 MAX_WOUND_MM = 50.0     # 피부면보다 5 cm 넘게 깊은 곳은 상처가 아니라 배경(책상 등)으로 본다 (측정할 모형 깊이 5 cm 이하)
 
 # 실시간 표시가 프레임마다 흔들리지 않게 최근 값을 모아서 쓴다 (상태는 초당 5번 계산)
@@ -107,6 +108,18 @@ HIST = {"frames": deque(maxlen=10),    # 깊이 영상 최근 10장 (1초) → �
         "depth": deque(maxlen=20),     # 파인 깊이 최근 20번 (2초) → 중앙값으로 표시
         "dist": deque(maxlen=10), "tilt": deque(maxlen=10),
         "pos_ok": False}
+
+
+def enclosed_by_skin(d, valid, thr, k, up_mm=SKIN_UP_MM):
+    """피부(모형 윗면)로 사방이 둘러싸인 곳 (bool).
+    피부 = 기준면에서 -up_mm ~ thr 사이. 피부가 아닌 영역 중 사진 가장자리에 닿는 것은 책상·바닥이고,
+    가장자리에 닿지 않고 피부 안에 갇힌 것만 상처 후보다 (도넛의 가운데 구멍).
+    구멍과 모형 가장자리 사이 벽이 얇아도 벽이 피부로 잡혀 있으면 구멍과 책상이 붙지 않는다."""
+    skin = (valid & (d <= thr) & (d >= -up_mm)).astype(np.uint8)
+    skin = cv2.morphologyEx(skin, cv2.MORPH_CLOSE, k)            # 피부 위 작은 잡음 구멍과 벽의 작은 틈 메우기
+    nlab, lab = cv2.connectedComponents((skin == 0).astype(np.uint8), connectivity=4)
+    border = np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]))
+    return (lab > 0) & ~np.isin(lab, border)
 
 
 def wound_threshold_mm(rms_m):
@@ -127,9 +140,11 @@ def wound_status(depth_m, K, n, c, rms_m):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)       # 모든 장이 비어 있는 칸 경고 무시
             d = np.nanmedian(np.stack(HIST["d"]), axis=0)
+    valid_d = np.isfinite(d)
     d = np.nan_to_num(d, nan=0.0)
     thr = wound_threshold_mm(rms_m)
     rr = np.hypot(GU + STEP / 2 - W / 2, GV + STEP / 2 - H / 2)
+    hole = enclosed_by_skin(d, valid_d, thr, K3) & (rr <= CFG["ring"][1] * H)   # 피부에 둘러싸인 곳
     m = ((d > thr) & (d < MAX_WOUND_MM) & (rr <= CFG["ring"][1] * H)).astype(np.uint8)   # 파란 원 안, 배경 제외
     # 작은 점 지우기(열기)는 하지 않는다: 폭 1~2칸(약 5 mm)짜리 가는 홈까지 지워진다. 잡음은 최근 4장 중앙값과 최소 크기로 거른다
     m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, K5)
@@ -141,6 +156,9 @@ def wound_status(depth_m, K, n, c, rms_m):
     for i in np.unique(lab[(m > 0) & band]):
         if i > 0 and ((lab == i) & band).sum() / nband >= RIM_BG_FRAC:
             m[lab == i] = 0
+    # 테두리 규칙만 쓰면 큰 구멍(타원 몰드)은 얇은 벽을 넘어 책상과 한 덩어리가 되어 통째로 지워진다
+    # → 피부에 둘러싸인 곳(hole)도 상처 후보로 더한다
+    m = (m | cv2.morphologyEx(hole.astype(np.uint8), cv2.MORPH_CLOSE, K3)).astype(np.uint8)
     nlab, lab, stats, cent = cv2.connectedComponentsWithStats(m)
     # 잡음 덩어리 거르기: 덩어리의 깊은 쪽(90%)이 기준보다 0.5 mm 이상 더 깊어야 진짜 파인 곳으로 본다
     for i in range(1, nlab):
