@@ -82,3 +82,8 @@ python capture_server.py --https    폰 ↔ 기기 암호화
 - 카메라 없이 시험: `3_launcher.bat --fake`. 버튼 없이 바로 켜기: `3_launcher.bat --start-now`
 - 아두이노 쪽: `../arduino/button_long_press.ino` 의 `handleButton()` 을 팀 스케치에 합친다 (짧게 = `CAPTURE`/`CAPTURE BLOCKED`, 1.5초 이상 = `LONG`)
 - 포트는 한 프로그램만 쓸 수 있어서, launcher 는 서버를 켤 때 포트를 닫고 촬영 기기에 넘긴다. 아두이노 IDE 시리얼 모니터는 닫아 둔다
+
+## 폰 화면 [촬영] 버튼
+
+기본은 숨김이고 기기(아두이노) 버튼으로만 찍는다. 다시 보이게 하려면 config.json 의 `"screen_shot_button": true`
+(기기가 연결 안 됐을 때만 화면 버튼이 나온다 — 가짜 모드 시연용). 화면 버튼이 있던 마지막 버전은 GitHub 커밋 `6d810fc`.

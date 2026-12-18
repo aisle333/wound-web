@@ -90,6 +90,7 @@ def load_cfg():
         "arrow_flip_x": cap.get("arrow_flip_x", False),
         "arrow_flip_y": cap.get("arrow_flip_y", False),
         "preview_fps": cap.get("preview_fps", 12),
+        "screen_shot_button": bool(cap.get("screen_shot_button", False)),   # 폰 화면 [촬영] 버튼 (기본: 숨김, 기기 버튼으로만 촬영)
         "arduino": {"enabled": True, "port": "auto", "baud": 9600, "require_tof": False, "laser_max_s": 30,
                     **cap.get("arduino", {})},
     }
