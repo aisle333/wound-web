@@ -30,7 +30,7 @@ from functools import wraps
 
 import cv2
 import numpy as np
-from flask import Flask, abort, jsonify, redirect, request, send_from_directory, session
+from flask import Flask, Response, abort, jsonify, redirect, request, send_from_directory, session
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -41,6 +41,30 @@ import segment
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
+
+
+def sw_version():
+    """SW 버전: 저장소 맨 위 VERSION 파일 한 줄 (병원 서버·촬영 기기 공통)."""
+    try:
+        with open(os.path.join(HERE, "..", "VERSION"), encoding="utf-8") as f:
+            return f.read().strip() or "-"
+    except OSError:
+        return "-"
+
+
+PATIENT_NOTICE = "환자의 자의적 진단 및 처치 금지"
+
+
+def page_html(name, patient=False):
+    """static 의 화면 파일을 보내면서 맨 아래에 공통 표시(SW 버전)와 환자 화면 표시사항을 붙인다."""
+    with open(os.path.join(STATIC, name), encoding="utf-8") as f:
+        html = f.read()
+    notice = f'<div class="foot-notice">{PATIENT_NOTICE}</div>' if patient else ""
+    foot = ('<footer class="sw-foot" style="text-align:center;color:#8a8f98;font-size:12px;line-height:1.8;padding:16px 0 20px">'
+            f'{notice}<div class="foot-ver">SW 버전 {sw_version()}</div></footer>'
+            '<style>.sw-foot .foot-notice{color:#4b5260;font-size:13px;font-weight:600}</style>')
+    html = html.replace("</body>", foot + "</body>", 1)
+    return Response(html, mimetype="text/html", headers={"Cache-Control": "no-cache"})
 STORE = os.path.join(HERE, "store")
 MEAS = os.path.join(STORE, "measurements")
 PATIENTS = os.path.join(STORE, "patients.json")
@@ -174,7 +198,7 @@ def can_see(pid):
 
 @app.get("/login")
 def login_page():
-    return send_from_directory(STATIC, "login.html")
+    return page_html("login.html")
 
 
 @app.post("/api/login")
@@ -337,7 +361,7 @@ def home():
 @app.get("/home")
 @need("patient", page=True)
 def patient_home():
-    return send_from_directory(STATIC, "home.html")
+    return page_html("home.html", patient=True)
 
 
 @app.get("/capture")
@@ -358,14 +382,14 @@ def go_capture():
 @app.get("/clinician")
 @need("clinician", page=True)
 def clinician_page():
-    return send_from_directory(STATIC, "clinician.html")
+    return page_html("clinician.html")
 
 
 @app.get("/clinician/<pid>")
 @need("clinician", page=True)
 def detail_page(pid):
     safe_id(pid)
-    return send_from_directory(STATIC, "detail.html")
+    return page_html("detail.html")
 
 
 @app.get("/auto-login")
@@ -383,7 +407,7 @@ def auto_login():
 @app.get("/patient")
 @need("patient", page=True)
 def patient_page():
-    return send_from_directory(STATIC, "patient.html")
+    return page_html("patient.html", patient=True)
 
 
 @app.get("/store/measurements/<pid>/<mid>/<path:fn>")

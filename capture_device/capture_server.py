@@ -47,6 +47,30 @@ DEFAULT_KEY = "demo-device-key-change-me"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
+
+
+def sw_version():
+    """SW 버전: 저장소 맨 위 VERSION 파일 한 줄 (병원 서버·촬영 기기 공통)."""
+    try:
+        with open(os.path.join(HERE, "..", "VERSION"), encoding="utf-8") as f:
+            return f.read().strip() or "-"
+    except OSError:
+        return "-"
+
+
+PATIENT_NOTICE = "환자의 자의적 진단 및 처치 금지"
+
+
+def page_html(name, patient=False):
+    """static 의 화면 파일을 보내면서 맨 아래에 공통 표시(SW 버전)와 환자 화면 표시사항을 붙인다."""
+    with open(os.path.join(STATIC, name), encoding="utf-8") as f:
+        html = f.read()
+    notice = f'<div class="foot-notice">{PATIENT_NOTICE}</div>' if patient else ""
+    foot = ('<footer class="sw-foot" style="text-align:center;color:#8a8f98;font-size:12px;line-height:1.8;padding:16px 0 20px">'
+            f'{notice}<div class="foot-ver">SW 버전 {sw_version()}</div></footer>'
+            '<style>.sw-foot .foot-notice{color:#4b5260;font-size:13px;font-weight:600}</style>')
+    html = html.replace("</body>", foot + "</body>", 1)
+    return Response(html, mimetype="text/html", headers={"Cache-Control": "no-cache"})
 W, H = 640, 480
 BASE_RE = re.compile(r"^capture_\d{8}_\d{6}_\d{6}$")
 PID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -431,7 +455,7 @@ def guide_overlay(img):
 
 @app.get("/")
 def page():
-    return send_from_directory(STATIC, "capture.html")
+    return page_html("capture.html", patient=True)
 
 
 @app.get("/stream")
