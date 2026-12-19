@@ -26,5 +26,7 @@
   },
   "_arduino": "물리 버튼(CAPTURE). 연결되면 폰 화면의 [촬영] 버튼은 숨고 기기 버튼으로 찍는다. port 는 COM3 처럼 적거나 auto(자동 찾기). 거리는 카메라(D435i)로 판단하고 ToF 센서 거리는 화면에 보이지 않는다 (require_tof=true 로 바꾸면 ToF 도 30~50 cm 여야 촬영). LED 는 아두이노 스케치가 직접 제어",
   "screen_shot_button": false,
-  "_screen_shot_button": "폰 화면 [촬영] 버튼. false = 숨김(기기 버튼으로만 촬영). true = 예전처럼 기기(아두이노)가 연결 안 됐을 때 화면 버튼 표시 (가짜 모드 시연용). 버튼이 있던 마지막 버전: GitHub 커밋 6d810fc"
+  "_screen_shot_button": "폰 화면 [촬영] 버튼. false = 숨김(기기 버튼으로만 촬영). true = 예전처럼 기기(아두이노)가 연결 안 됐을 때 화면 버튼 표시 (가짜 모드 시연용). 버튼이 있던 마지막 버전: GitHub 커밋 6d810fc",
+  "boundary_margin_mm": 3.0,
+  "_boundary_margin_mm": "상처 틀(촬영 화면 노란 틀 = 촬영 후 처음 경계)을 중심에서 사방으로 넓히는 거리 [mm]. 깊이로 잡은 틀이 상처 가장자리를 잘라먹어서 넓힘. 0 이면 넓히지 않음"
 }

@@ -90,6 +90,7 @@ def load_cfg():
         "arrow_flip_x": cap.get("arrow_flip_x", False),
         "arrow_flip_y": cap.get("arrow_flip_y", False),
         "preview_fps": cap.get("preview_fps", 12),
+        "boundary_margin_mm": float(cap.get("boundary_margin_mm", 3.0)),    # 상처 틀을 바깥으로 넓히는 거리 (0 = 안 넓힘)
         "screen_shot_button": bool(cap.get("screen_shot_button", False)),   # 폰 화면 [촬영] 버튼 (기본: 숨김, 기기 버튼으로만 촬영)
         "arduino": {"enabled": True, "port": "auto", "baud": 9600, "require_tof": False, "laser_max_s": 30,
                     **cap.get("arduino", {})},
@@ -152,6 +153,29 @@ def wound_threshold_mm(rms_m):
     return float(np.clip(2.0 * rms_m * 1000.0, WOUND_MIN_MM, WOUND_MAX_THR_MM))
 
 
+def expand_contour(poly_px, K, c):
+    """상처 틀을 바깥으로 boundary_margin_mm 만큼 넓힌다 (중심에서 사방으로 같은 거리).
+    깊이 기준으로 잡은 틀은 상처 가장자리(비스듬한 벽, 끝부분)를 안쪽으로 잘라먹는 경향이 있어서 한 겹 감싼다.
+    상처 위치 판단(원 안인지)은 넓히기 전 영역으로 하고, 화면 틀과 촬영 후 경계에만 쓴다."""
+    margin = float(CFG.get("boundary_margin_mm", 0) or 0)
+    pts = np.round(np.asarray(poly_px, np.float64)).astype(np.int32)
+    if margin > 0 and len(pts) >= 3:
+        r = int(round(margin * K[0] / (float(c[2]) * 1000.0)))      # 피부면 거리에서 margin mm = r 픽셀
+        if r > 0:
+            m = np.zeros((H, W), np.uint8)
+            cv2.fillPoly(m, [pts], 1)
+            m = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1)))
+            cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            cnt = max(cnts, key=cv2.contourArea)
+            eps = float(STEP)
+            p = cv2.approxPolyDP(cnt, eps, True)
+            while len(p) > 60:
+                eps *= 1.3
+                p = cv2.approxPolyDP(cnt, eps, True)
+            pts = p[:, 0, :]
+    return [[float(px), float(py)] for px, py in pts[:60]]
+
+
 def wound_status(depth_m, K, n, c, rms_m):
     """피부면보다 파인 곳을 실시간으로 찾아 화면 안 위치를 판단한다 (깊이 기반).
     기준 깊이 = 2 x 피부면 잔차, 0.8~2.0 mm 사이 (wound_threshold_mm)."""
@@ -210,7 +234,7 @@ def wound_status(depth_m, K, n, c, rms_m):
     cnts, _ = cv2.findContours(one.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cnt = max(cnts, key=cv2.contourArea)
     poly = cv2.approxPolyDP(cnt, 1.0, True)[:, 0, :]
-    contour = [[float(px * STEP), float(py * STEP)] for px, py in poly[:60]]   # 격자 점은 픽셀 (px*STEP, py*STEP) 에서 읽은 값
+    contour = expand_contour(poly * STEP, K, c)                   # 격자 점은 픽셀 (px*STEP, py*STEP) 에서 읽은 값
     if edge:
         msg = "상처가 화면 밖으로 잘렸어요."
     elif in_circle:
